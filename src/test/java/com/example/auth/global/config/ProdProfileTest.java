@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.LoggerContext;
 import com.example.auth.support.TestRsaKeys;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,6 +44,16 @@ import org.springframework.test.web.servlet.MockMvc;
  * 가 둘 다 있어야 뜨고(메일 기동 가드, sp-docs/tech-stack.md §4.7), {@code application-test.yml} 은 둘을
  * 로컬 Mailpit 과 같은 빈 값으로 둔다. 이 컨텍스트는 운영의 배선 그대로 SMTP 발송기를 쓰지만 아무것도
  * 보내지 않는다 — SMTP 에 접속하지 않는다.
+ *
+ * <p><b>로그 문턱의 기동 가드를 지나 뜬다</b> (sp-docs/plan/phase2-auth-member.md AU-26 의 (f)). 그 가드
+ * ({@link LoggingStartupGuard})는 이 컨텍스트에서 테스트 JVM 의 시스템 속성·환경변수·입력 인자를 본다 — 그 JVM 에 가드 표의 키나
+ * 값을 싣는 로그 선택을 주고 돌리면 이 컨텍스트는 뜨지 않는다.
+ *
+ * <p><b>운영 블록의 INFO 문턱에 기대지 않는다</b> (sp-docs/plan/phase2-auth-member.md AU-26 의 (g)). 테스트는 한 JVM 의
+ * 로거 컨텍스트를 나눠 쓰고 Boot 는 로깅을 한 번 초기화하면 다시 하지 않아, 이 컨텍스트가 {@code logback-spring.xml} 의
+ * 운영 블록을 읽는지는 어느 컨텍스트가 먼저 로깅을 초기화했느냐에 달렸다. 문턱의 판정과 설정 파일의 내용은
+ * {@code InfoThresholdLogFilterTest}·{@code LogbackSpringConfigTest} 가 보고, 운영 프로파일의 실제 출력은 I-16 이 잰다.
+ * 이 컨텍스트가 문턱을 걸었으면 끝날 때 뗀다 — 아래 {@link #공유_로거_컨텍스트에서_문턱을_뗀다()}.
  */
 @SpringBootTest(properties = {
 		"spring.mail.username=prod-profile-test-user",
@@ -67,6 +78,22 @@ class ProdProfileTest {
 	private JavaMailSenderImpl javaMailSender;
 
 	/**
+	 * 끝날 때 공유 로거 컨텍스트에서 운영 블록의 문턱을 뗀다 (sp-docs/plan/phase2-auth-member.md AU-26 의 (g)). 이
+	 * 컨텍스트가 먼저 로깅을 초기화했으면 문턱이 공유 컨텍스트에 남아, 뒤 테스트가 TRACE 로 잡으려는 줄이 빈다. 문턱이
+	 * 걸리지 않았으면 뗄 것이 없다.
+	 *
+	 * <p><b>{@code @DirtiesContext} 로는 되지 않는다.</b> 컨텍스트가 닫힐 때 Boot 의 정리({@code cleanUp})는 초기화의
+	 * 표지와 Boot 가 기동 동안 건 막음 필터를 지우지만 설정 파일이 건 TurboFilter 는 떼지 않고, 캐시된 컨텍스트를 다시 쓰는
+	 * 뒤 테스트는 로깅을 다시 초기화하지 않는다 (2026-11-30 spring-boot 3.5.16 의 {@code LogbackLoggingSystem} javap). 문턱이
+	 * 남지 않았는지는 {@code LogbackSpringConfigTest} 의 「남지 않음」 단언이 본다.
+	 */
+	@AfterAll
+	static void 공유_로거_컨텍스트에서_문턱을_뗀다() {
+		LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
+		context.getTurboFilterList().removeIf(InfoThresholdLogFilter.class::isInstance);
+	}
+
+	/**
 	 * {@code /swagger-ui.html} 과 {@code /v3/api-docs} 를 함께 본다. UI 만 꺼도 후자가 열려
 	 * 있으면 전체 엔드포인트 목록을 얻을 수 있다.
 	 *
@@ -83,13 +110,15 @@ class ProdProfileTest {
 	}
 
 	/**
-	 * SQL 로그는 로컬 프로파일만 ON 이다 (sp-docs/nfr.md §5). 바인드 파라미터 로그에는
-	 * 비밀번호가 실리므로 운영에서 켜지면 그대로 평문이 남는다 (sp-docs/conventions.md §8).
+	 * SQL 로그는 로컬 프로파일만 ON 이다 (sp-docs/nfr.md §5). 바인드 로거에 실리는 것은 인코딩된
+	 * 비밀번호 해시이고, 그 값 줄은 TRACE 다 (sp-docs/security.md §1.2). 운영에서 INFO 미만의 출력은
+	 * {@code logback-spring.xml} 의 운영 블록의 문턱이 막고 (sp-docs/conventions.md §8.2), 두 로거의
+	 * 고정은 그와 따로 남는다.
 	 *
 	 * <p><b>효과가 아니라 설정값을 단언한다.</b> 루트 수준 기본이 {@code INFO} 라
 	 * {@code logging.level} 블록이 없어도 두 로거는 이미 조용하다 — 로거의 활성 여부를 보는
-	 * 단언은 블록이 사라진 것을 잡지 못한다. 블록이 일하는 순간은 루트 수준이 올라갈 때
-	 * ({@code LOGGING_LEVEL_ROOT=DEBUG}) 이고, 비밀번호 평문이 샐 수 있는 순간이 그때다.
+	 * 단언은 블록이 사라진 것을 잡지 못한다. 운영에서는 문턱도 두 로거의 DEBUG·TRACE 줄을 막아,
+	 * 효과로는 블록이 있는지 더욱 갈리지 않는다.
 	 */
 	@Test
 	@DisplayName("prod 프로파일에서 SQL 로그와 바인드 파라미터 로그가 꺼진다")
@@ -100,7 +129,7 @@ class ProdProfileTest {
 				.as("Hibernate 는 SQL 을 DEBUG 로 남긴다")
 				.isEqualTo("warn");
 		assertThat(this.environment.getProperty("logging.level.org.hibernate.orm.jdbc.bind"))
-				.as("바인드 파라미터는 TRACE 로 남는다. 비밀번호가 그대로 실린다")
+				.as("바인드 파라미터는 TRACE 로 남는다 — 실리는 것은 인코딩된 비밀번호 해시다")
 				.isEqualTo("warn");
 	}
 

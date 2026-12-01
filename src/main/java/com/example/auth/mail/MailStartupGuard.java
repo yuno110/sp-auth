@@ -2,7 +2,9 @@ package com.example.auth.mail;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Map;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.env.EnvironmentPostProcessor;
 import org.springframework.core.env.ConfigurableEnvironment;
@@ -23,6 +25,9 @@ import org.springframework.util.StringUtils;
  * {@code local} 로 띄우자, Boot 의 메일 자동 설정({@code MailSenderAutoConfiguration})의 조건 평가가
  * {@code ${MAIL_HOST}} 를 해석하다 {@code PlaceholderResolutionException} 으로 먼저 실패했다. 판정이 그런
  * 읽기의 결과에 달리지 않게 한다. 등록은 {@code META-INF/spring.factories} 다.
+ *
+ * <p>운영 프로파일에서는 메일 Session 의 디버그 출력({@code mail.debug})이 켜져 있어도 실패한다 — 그 출력은 운영의 INFO 문턱
+ * 밖으로 나간다 (sp-docs/tech-stack.md §4.7 의 표, sp-docs/conventions.md §8.2).
  *
  * <p>실패 메시지는 어느 키인지 말한다 — 다른 원인의 기동 실패와 가르려는 것이다
  * (sp-docs/plan/phase2-auth-member.md AU-14 의 검증). 비밀값({@code username}·{@code password})은 값을
@@ -45,6 +50,15 @@ public class MailStartupGuard implements EnvironmentPostProcessor {
 
 	static final String FRONTEND_BASE_URL = "mail.frontend-base-url";
 
+	/** Boot 가 메일 Session 의 속성으로 넘기는 맵의 자리. */
+	private static final String SESSION_PROPERTIES = "spring.mail.properties";
+
+	/** 그 맵에서 Session 의 디버그 출력을 켜는 키. */
+	private static final String SESSION_DEBUG = "mail.debug";
+
+	/** 실패 메시지가 말하는 키의 이름 (sp-docs/tech-stack.md §4.7 의 표). */
+	private static final String MAIL_DEBUG = SESSION_PROPERTIES + "." + SESSION_DEBUG;
+
 	@Override
 	public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
 		Binder binder = Binder.get(environment);
@@ -57,7 +71,33 @@ public class MailStartupGuard implements EnvironmentPostProcessor {
 		// 기준 주소는 http·https 의 절대 URL 이어야 한다 (sp-docs/tech-stack.md §4.7 의 표)
 		requireHttpUrl(binder, FRONTEND_BASE_URL);
 
-		checkCredentials(binder, environment.acceptsProfiles(Profiles.of(MailConfig.PROD_PROFILE)));
+		boolean prod = environment.acceptsProfiles(Profiles.of(MailConfig.PROD_PROFILE));
+		checkCredentials(binder, prod);
+		if (prod) {
+			rejectSessionDebug(binder);
+		}
+	}
+
+	/**
+	 * 운영 프로파일에서는 메일 Session 의 {@code mail.debug} 가 참이면 실패한다 (sp-docs/tech-stack.md §4.7 의 표). 그 속성이 켜지면
+	 * Angus 가 SMTP 대화를 logback 밖 — Session 의 디버그 출력, 주지 않으면 표준 출력 — 에 직접 써 운영의 INFO 문턱이 닿지 않는다
+	 * (sp-docs/conventions.md §8.2). 로컬·테스트에서는 막지 않는다.
+	 *
+	 * <p><b>Boot 가 Session 에 넣는 길로 읽는다.</b> Boot 는 {@code spring.mail.properties} 를 문자열 맵으로 바인드해 그대로 발송기의
+	 * Session 속성으로 넘긴다. 여기서도 그 맵을 {@link Binder} 로 바인드해 {@code mail.debug} 를 꺼낸다 — 점 꼴과 대괄호 꼴
+	 * ({@code spring.mail.properties[mail.debug]}), 환경변수 꼴({@code SPRING_MAIL_PROPERTIES_MAIL_DEBUG})이 그 맵의 같은 키가 된다.
+	 * 참의 판정은 Angus 와 같은 {@link Boolean#parseBoolean} 이다.
+	 *
+	 * <p>실패 메시지는 키의 이름을 싣고 값을 싣지 않는다 (sp-docs/conventions.md §8.2 의 「실패 메시지」).
+	 */
+	private static void rejectSessionDebug(Binder binder) {
+		Map<String, String> session = binder.bind(SESSION_PROPERTIES, Bindable.mapOf(String.class, String.class))
+				.orElse(Map.of());
+		if (Boolean.parseBoolean(session.get(SESSION_DEBUG))) {
+			throw new IllegalStateException("운영 프로파일에서 " + MAIL_DEBUG + " 가 참이다. 메일 Session 이 SMTP 대화를 로그 "
+					+ "설정 밖에 직접 써 운영의 INFO 문턱이 닿지 않는다 — 그 키를 지우고 다시 띄운다 (sp-docs/tech-stack.md §4.7, "
+					+ "sp-docs/conventions.md §8.2).");
+		}
 	}
 
 	/**

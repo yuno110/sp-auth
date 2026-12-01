@@ -168,6 +168,8 @@ rate-limit:
 
 메일 값은 `MailStartupGuard`가 기동 시점에 본다. `MAIL_HOST`·`MAIL_PORT`·`MAIL_FROM`·`FRONTEND_BASE_URL`은 해석되지 않은 `${…}`도 빈 값도 통과하지 않고, `MAIL_USERNAME`·`MAIL_PASSWORD`는 해석되지 않은 `${…}`가 통과하지 않는다. `prod`는 SMTP에 STARTTLS를 필수로 요구한다(`application-prod.yml`). SMTP 타임아웃(연결 5초·읽기 10초·쓰기 10초)과 발급·발송 대기열 상한(`mail.executor.issue.queue-capacity`·`mail.executor.send.queue-capacity`, 둘 다 100)은 `application.yml`에 값으로 적혀 있다 (`sp-docs/tech-stack.md` §4.7). 옛 키 `mail.executor.queue-capacity` 는 AU-24 부터 읽히지 않으므로, 로컬 설정이나 기동 인자에 있으면 두 키로 옮긴다.
 
+`prod`는 INFO 미만의 로그를 버린다(`logback-spring.xml`의 운영 블록). 그 문턱을 비켜 가는 설정 가운데 `sp-docs/conventions.md` §8.2의 가드 표에 든 것이 하나라도 있으면 `LoggingStartupGuard`가 `prod`의 기동을 실패시킨다 — 예를 들어 환경변수 `LOGGING_CONFIG`, Connector/J의 진단 속성(`profileSQL` 등)을 붙인 `DB_URL`, 값을 싣는 `-Xlog` 선택(`-Xlog:exceptions=info` 등)을 넣은 `JAVA_TOOL_OPTIONS`다. 막는 키와 꼴은 §8.2가 정본이고, 가드가 이름으로 모르는 길은 남는다(§8.2 「남는 것」). 같은 까닭으로 `MailStartupGuard`는 `prod`에서 `spring.mail.properties.mail.debug`가 참이면 기동을 실패시킨다 — 메일 Session이 SMTP 대화를 로그 설정 밖에 직접 써 문턱이 닿지 않는다.
+
 시간대는 실행 환경이 정한다. 환경변수로 넘길 것은 없고, JVM이 KST가 아니어도 DB 경계는 고정된다 (`sp-docs/tech-stack.md` §6.2).
 
 ## 개인키 배치

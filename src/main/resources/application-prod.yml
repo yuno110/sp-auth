@@ -34,9 +34,10 @@ springdoc:
   swagger-ui:
     enabled: false
 
-# 바인드 파라미터 로그에는 비밀번호가 그대로 실린다 (sp-docs/nfr.md §5,
-# sp-docs/conventions.md §8). 루트 수준이 올라가도 (LOGGING_LEVEL_ROOT=DEBUG) 이 둘을 warn 에
-# 고정한다 — 평문이 샐 수 있는 순간이 그때다.
+# SQL·바인드 로거를 warn 에 고정한다 — SQL 로그는 운영에서 끈다 (sp-docs/nfr.md §5). 바인드 로거에
+# 실리는 것은 인코딩된 비밀번호 해시이고, 그 값 줄은 TRACE 다 (sp-docs/security.md §1.2). 운영 프로파일에서
+# INFO 미만의 출력은 logback-spring.xml 의 운영 블록의 문턱이 막는다 (sp-docs/conventions.md §8.2) — 이
+# 고정은 그와 따로 남는다.
 #
 # application-local.yml 은 바인드 파라미터 로거를 trace 로 올리고, SQL 로그는 logging.level 이
 # 아니라 spring.jpa.show-sql 로 올린다

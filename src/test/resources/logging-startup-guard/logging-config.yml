@@ -1,0 +1,5 @@
+# LoggingStartupGuardRegistrationTest 가 spring.config.additional-location 으로 읽게 하는 설정 파일이다 — 운영 프로파일의 실제 기동이
+# 설정 파일의 logging.config 에서 로그 문턱의 기동 가드의 메시지로 실패하는지 본다 (sp-docs/plan/phase2-auth-member.md AU-26 의 (c)).
+# 값은 이 서비스의 logback 설정이다 — 값을 고른 까닭과 가드의 등록을 뺀 변이의 기동은 그 클래스의 javadoc 이 적는다
+logging:
+  config: classpath:logback-spring.xml
