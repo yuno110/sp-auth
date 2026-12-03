@@ -52,8 +52,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * <p><b>운영 블록의 INFO 문턱에 기대지 않는다</b> (sp-docs/plan/phase2-auth-member.md AU-26 의 (g)). 테스트는 한 JVM 의
  * 로거 컨텍스트를 나눠 쓰고 Boot 는 로깅을 한 번 초기화하면 다시 하지 않아, 이 컨텍스트가 {@code logback-spring.xml} 의
  * 운영 블록을 읽는지는 어느 컨텍스트가 먼저 로깅을 초기화했느냐에 달렸다. 문턱의 판정과 설정 파일의 내용은
- * {@code InfoThresholdLogFilterTest}·{@code LogbackSpringConfigTest} 가 보고, 운영 프로파일의 실제 출력은 I-16 이 잰다.
- * 이 컨텍스트가 문턱을 걸었으면 끝날 때 뗀다 — 아래 {@link #공유_로거_컨텍스트에서_문턱을_뗀다()}.
+ * {@code InfoThresholdLogFilterTest}·{@code LogbackSpringConfigTest} 가 보고, 운영 프로파일의 실제 출력은 2026-12-02 에 I-16 이
+ * 쟀다. 이 컨텍스트가 문턱을 걸었으면 끝날 때 뗀다 — 아래 {@link #공유_로거_컨텍스트에서_문턱을_뗀다()}.
  */
 @SpringBootTest(properties = {
 		"spring.mail.username=prod-profile-test-user",

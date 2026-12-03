@@ -43,6 +43,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.AfterEach;
@@ -64,6 +65,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.util.ClassUtils;
+import org.springframework.util.StringUtils;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
@@ -87,7 +89,7 @@ import org.w3c.dom.NodeList;
  * (sp-docs/tech-stack.md §5.3) seed 는 남긴다.
  *
  * <p>운영 프로파일의 INFO 문턱은 설정 파일의 내용과, 이 테스트 프로파일의 로거 컨텍스트에 문턱이 남지 않았는지로 본다
- * (sp-docs/plan/phase2-auth-member.md AU-26 의 (e)·(g)). 문턱이 실제로 줄을 막는지는 이 JVM 의 컨텍스트로 재지 않는다.
+ * (sp-docs/plan/phase2-auth-member.md AU-27, AU-26 의 (g)). 문턱이 실제로 줄을 막는지는 이 JVM 의 컨텍스트로 재지 않는다.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -309,46 +311,60 @@ class LogbackSpringConfigTest {
 	}
 
 	/**
-	 * 검증 표 <b>「{@code logback-spring.xml} 의 내용」</b> (sp-docs/plan/phase2-auth-member.md AU-26 의 (e), sp-docs/tech-stack.md
-	 * §4.8). 운영 블록({@code <springProfile name="prod">})에는 INFO 문턱 하나만 있고, UNIQUE 충돌의 필터는 블록 밖 — 설정의 바로
-	 * 아래 — 에 있다 (sp-docs/conventions.md §8.1·§8.2). AU-25 의 「{@code <springProfile>} 이 없다」 는 이 단언이 대신한다.
+	 * 검증 표 <b>「{@code logback-spring.xml} 의 내용」</b> (sp-docs/plan/phase2-auth-member.md AU-27 — AU-26 의 (e) 를 대신한다).
+	 * 파일이 sp-docs/tech-stack.md §4.8 의 요건대로인지 본다 — 포함하는 리소스, 운영 블록({@code <springProfile name="prod">})의 자리와
+	 * 내용, TurboFilter, UNIQUE 충돌의 필터(sp-docs/conventions.md §8.1)의 자리다. AU-25 의 「{@code <springProfile>} 이 없다」 도 이
+	 * 단언이 대신한다.
 	 *
 	 * <p>프로파일마다 컨텍스트를 띄워 보지 않고 파일을 XML 로 읽는다 — 테스트는 한 JVM 의 로거 컨텍스트를 나눠 쓰고 Boot 는 로깅을 한
-	 * 번 초기화하면 다시 하지 않아, 운영 블록이 읽히는지는 실행 순서에 달린다. 요소 이름은 대소문자를 가리지 않고 맞춘다 — logback 이
-	 * 그렇게 맞춘다(logback-core 의 {@code ElementSelector} 읽기). 클래스 이름은 리터럴로 적고, 그 이름으로 읽은 클래스가 logback 의
-	 * TurboFilter 인지도 본다 — 아니면 logback 이 그 줄을 걸지 못한다. 문턱의 판정은 {@code InfoThresholdLogFilterTest} 가 본다.
+	 * 번 초기화하면 다시 하지 않아, 운영 블록이 읽히는지는 실행 순서에 달린다. 클래스 이름은 리터럴로 적고, 그 이름으로 읽은 클래스가
+	 * logback 의 TurboFilter 인지도 본다 — 아니면 logback 이 그 줄을 걸지 못한다. 문턱의 판정은 {@code InfoThresholdLogFilterTest} 가
+	 * 본다.
+	 *
+	 * <p><b>요소는 logback 이 읽는 대로 센다</b> (sp-docs/conventions.md §8.2 의 「테스트의 요건」). 이름공간 접두사를 떼고, 대소문자는
+	 * 이름마다 다르다 — {@code include}·{@code springProfile} 은 logback·Boot 가 이름으로 처리 규칙을 둔 요소라 가리지 않고(logback-core 의
+	 * {@code ElementSelector}), {@code turboFilter} 는 그런 규칙이 없어 로거 컨텍스트의 속성 이름으로 맞추므로 첫 글자 말고는 글자
+	 * 그대로다(같은 jar 의 {@code AggregationAssessor}·{@code BeanUtil} — 2026-12-03 1.5.34 javap). 다르게 세면 문턱이 걸리지 않거나
+	 * 비켜 가는 파일이 녹색으로 지나간다.
 	 */
 	@Test
-	@DisplayName("logback-spring.xml 의 운영 블록에는 INFO 문턱 하나만 있고, UNIQUE 충돌의 필터는 블록 밖에 있다")
-	void 설정_파일의_운영_블록에는_문턱_하나만_있다() throws Exception {
+	@DisplayName("logback-spring.xml 은 Boot 의 두 리소스만 포함하고, TurboFilter 는 운영 블록의 INFO 문턱과 블록 밖의 UNIQUE 충돌 필터 둘뿐이다")
+	void 설정_파일은_두_리소스만_포함하고_두_필터만_건다() throws Exception {
 		ClassPathResource file = new ClassPathResource("logback-spring.xml");
 		assertThat(file.exists()).as("Boot 가 읽는 자리에 설정 파일이 있다").isTrue();
 		Element configuration;
 		try (InputStream in = file.getInputStream()) {
-			configuration = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(in).getDocumentElement();
+			configuration = DocumentBuilderFactory.newNSInstance().newDocumentBuilder().parse(in).getDocumentElement();
 		}
+		List<Element> includes = 요소(configuration, "include"::equalsIgnoreCase);
+		List<Element> springProfiles = 요소(configuration, "springProfile"::equalsIgnoreCase);
+		List<Element> turboFilters = 요소(configuration, name -> "turboFilter".equals(StringUtils.uncapitalize(name)));
 
-		List<Element> 운영_블록 = 요소(configuration, "springProfile");
-		assertThat(운영_블록).as("springProfile 요소는 운영 블록 하나다").hasSize(1);
-		assertThat(운영_블록.get(0).getAttribute("name")).as("그 블록은 운영 프로파일의 것이다").isEqualTo("prod");
-		List<Element> 블록의_자식 = 자식_요소(운영_블록.get(0));
-		assertThat(블록의_자식).as("운영 블록의 자식 요소는 하나다").hasSize(1);
-		Element 문턱 = 블록의_자식.get(0);
-		assertThat(문턱.getTagName()).as("그 자식은 turboFilter 다").isEqualToIgnoringCase("turboFilter");
-		assertThat(문턱.getAttribute("class")).as("그 turboFilter 는 INFO 문턱이다").isEqualTo(THRESHOLD_FILTER);
+		assertThat(includes)
+				.as("포함하는 리소스는 Boot 의 defaults.xml·console-appender.xml 둘뿐이고 resource 로 적는다")
+				.extracting(include -> include.getAttribute("resource"))
+				.containsExactlyInAnyOrder(
+						"org/springframework/boot/logging/logback/defaults.xml",
+						"org/springframework/boot/logging/logback/console-appender.xml");
+
+		assertThat(springProfiles).as("springProfile 요소는 운영 블록 하나다").hasSize(1);
+		Element 운영_블록 = springProfiles.get(0);
+		assertThat(운영_블록.getAttribute("name")).as("그 블록은 운영 프로파일의 것이다").isEqualTo("prod");
+		assertThat(운영_블록.getParentNode())
+				.as("운영 블록은 설정의 바로 아래에 있다 — 다른 요소 안이면 문턱이 걸리지 않을 수 있다")
+				.isSameAs(configuration);
+		assertThat(자식_요소(운영_블록)).as("운영 블록의 자식 요소는 turboFilter 하나다").singleElement().isIn(turboFilters);
+
+		assertThat(turboFilters)
+				.as("TurboFilter 는 운영 블록의 INFO 문턱과, 블록 밖 — 설정의 바로 아래 — 의 UNIQUE 충돌 필터 둘뿐이다 (§8.1·§8.2)")
+				.extracting(filter -> filter.getAttribute("class"), Element::getParentNode)
+				.containsExactlyInAnyOrder(
+						tuple(THRESHOLD_FILTER, 운영_블록),
+						tuple(UNIQUE_CONFLICT_FILTER, configuration));
 		ClassLoader loader = getClass().getClassLoader();
-		assertThat(ClassUtils.isPresent(THRESHOLD_FILTER, loader)).as("그 이름의 클래스가 있다").isTrue();
+		assertThat(ClassUtils.isPresent(THRESHOLD_FILTER, loader)).as("INFO 문턱으로 적은 이름의 클래스가 있다").isTrue();
 		assertThat(TurboFilter.class).as("그 이름으로 읽은 클래스는 logback 의 TurboFilter 다")
 				.isAssignableFrom(ClassUtils.resolveClassName(THRESHOLD_FILTER, loader));
-
-		List<Element> turboFilters = 요소(configuration, "turboFilter");
-		assertThat(turboFilters).filteredOn(element -> THRESHOLD_FILTER.equals(element.getAttribute("class")))
-				.as("INFO 문턱은 운영 블록 안의 그것뿐이다 — 블록 밖에 두면 로컬·테스트의 DEBUG·TRACE 까지 막는다")
-				.containsExactly(문턱);
-		assertThat(turboFilters).filteredOn(element -> UNIQUE_CONFLICT_FILTER.equals(element.getAttribute("class")))
-				.as("UNIQUE 충돌의 필터는 블록 밖 — 설정의 바로 아래 — 에 있다. 모든 프로파일에 같다 (§8.1)")
-				.singleElement()
-				.satisfies(element -> assertThat(element.getParentNode()).isSameAs(configuration));
 	}
 
 	/**
@@ -403,13 +419,16 @@ class LogbackSpringConfigTest {
 				.content("{\"email\": \"" + email + "\", \"password\": \"" + RAW_PASSWORD + "\"}"));
 	}
 
-	/** {@code root} 아래의 요소 가운데 이름이 {@code name} 인 것 — logback 처럼 대소문자를 가리지 않는다. */
-	private static List<Element> 요소(Element root, String name) {
+	/**
+	 * {@code root} 아래의 요소 가운데 이름이 {@code name} 에 맞는 것. 이름은 logback 처럼 이름공간 접두사를 뗀 것으로 본다. 대소문자를
+	 * 가리는지는 이름마다 달라 부르는 쪽이 정한다.
+	 */
+	private static List<Element> 요소(Element root, Predicate<String> name) {
 		NodeList nodes = root.getElementsByTagName("*");
 		List<Element> found = new ArrayList<>();
 		for (int i = 0; i < nodes.getLength(); i++) {
 			Element element = (Element) nodes.item(i);
-			if (element.getTagName().equalsIgnoreCase(name)) {
+			if (name.test(element.getLocalName())) {
 				found.add(element);
 			}
 		}
