@@ -564,7 +564,9 @@ class AuthServiceTest {
 	/**
 	 * 키는 입력의 ASCII 대문자만 소문자로 바꾼 값이다 (sp-docs/requirements/member.md §12.1). H2 는 데이터를 대소문자를 구분해
 	 * 비교하므로 계정을 찾는 표기는 계정과 같은 표기 하나다 — 나머지는 없는 이메일로 센다. 어느 쪽이든 같은 키로 세어야 한다.
-	 * 그 밖의 표기(비ASCII 등)를 합치는지는 실 MySQL 측정 대상이다 (sp-docs/plan/phase2-auth-member.md §5.1).
+	 * 그 밖의 표기(비ASCII 등)를 합치는지는 2026-11-20 에 I-08 이 실 MySQL 에서 쟀다 — 잰 변형 가운데 악센트·{@code İ}(U+0130)
+	 * 등은 계정에 닿았고 실패도 원표기의 행으로 모였으며, {@code ı}(U+0131)와 끝 공백은 따로 셌다
+	 * (sp-docs/requirements/member.md §12.2).
 	 */
 	@Test
 	@DisplayName("ASCII 대소문자만 다른 이메일로 번갈아 실패하면 한 키로 센다 — 다섯째가 AU005 다")
@@ -616,8 +618,9 @@ class AuthServiceTest {
 	 * 완료 기준 「키는 AU-12 의 변환이다(ASCII 대문자만)」 의 비ASCII 쪽. 비ASCII 는 바꾸지 않는다 — {@code Locale.ROOT} 의
 	 * 소문자 변환은 U+0130 {@code İ} 를 {@code i} + U+0307 로 바꾼다 (sp-docs/requirements/member.md §12.1). 저장된 표기에
 	 * ASCII 대문자가 없으므로 키는 그 표기 그대로다 — ASCII 대문자 쪽은 {@link #대문자가_든_계정의_판정과_0_으로_하기()} 가
-	 * 본다. 세기·판정·0 으로 하기가 모두 그 키를 쓰는지 본다. 이 표기를 콜레이션이 계정 조회와 같은 키로 합치는지는 실
-	 * MySQL 측정 대상이다 (sp-docs/plan/phase2-auth-member.md §5.1).
+	 * 본다. 세기·판정·0 으로 하기가 모두 그 키를 쓰는지 본다. 이 표기를 콜레이션이 계정 조회와 같은 키로 합치는지는
+	 * 2026-11-20 에 I-08 이 실 MySQL 에서 쟀다 — {@code İ} 변형은 계정에 닿았고 실패도 원표기의 행으로 모였으며,
+	 * {@code ı}(U+0131) 변형은 따로 셌다 (sp-docs/requirements/member.md §12.2).
 	 */
 	@Test
 	@DisplayName("비ASCII 대문자가 든 계정 — 키는 그 글자를 바꾸지 않고, 세기·판정·0 으로 하기가 모두 그 키를 쓴다")

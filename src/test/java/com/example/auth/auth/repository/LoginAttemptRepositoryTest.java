@@ -41,7 +41,9 @@ import org.springframework.test.context.ActiveProfiles;
  * 「1) 의 뜻」).
  *
  * <p><b>H2 는 데이터를 대소문자를 구분해 비교한다</b> (sp-docs/requirements/member.md §12.2). 키 컬럼의
- * 콜레이션이 계정 조회와 같은 기준으로 키를 합치는지는 여기서 보이지 않는다 — 실 MySQL 측정의 몫이다.
+ * 콜레이션이 계정 조회와 같은 기준으로 키를 합치는지는 여기서 보이지 않는다 — 2026-11-20 에 I-08 이 실 MySQL 에서 쟀다.
+ * 그 컬럼과 {@code account.email} 의 콜레이션이 같았고, 잰 변형 가운데 악센트·{@code İ}(U+0130) 등은 계정에 닿았고 실패도
+ * 원표기의 행으로 모였으며, {@code ı}(U+0131)와 끝 공백은 따로 셌다(같은 §12.2).
  */
 @DataJpaTest(properties = "spring.jpa.properties.hibernate.session_factory.statement_inspector="
 		+ "com.example.auth.support.RecordingStatementInspector")

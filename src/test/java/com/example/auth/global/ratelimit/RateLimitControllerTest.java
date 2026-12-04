@@ -83,8 +83,9 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
  * 버킷을 직접 고르는 {@code RateLimiterTest} 가 보고, 여기서는 같은 키로 세지는 것을 본다. 다른 버킷의 키가 있어야 하는
  * 테스트는 이 컨텍스트의 제한기로 그 주소를 고른다.
  *
- * <p>MockMvc 는 Tomcat 의 주소 처리를 거치지 않는다 — 실서버의 동작은 통합 계획이 I 항목으로 세울 측정 대상이다
- * (sp-docs/plan/phase2-auth-member.md §5.1).
+ * <p>MockMvc 는 Tomcat 의 주소 처리를 거치지 않는다 — 실서버에서는 2026-11-20 에 I-09 가 쟀다. 기동한 auth 의
+ * check-email 에 {@code X-Forwarded-For} 를 요청마다 바꿔 보내도 헤더가 없는 대조군과 같이 한도를 넘은 요청부터 429 {@code C009} 였고,
+ * 원격 주소를 바꿀 때만 새로 셌다 (sp-docs/tech-stack.md §4.6).
  */
 @SpringBootTest
 @AutoConfigureMockMvc

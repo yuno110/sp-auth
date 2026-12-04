@@ -116,8 +116,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 끼어드는 자리마다 그 문장이 바꾼 행 수를 본다 — 대역이 아무것도 바꾸지 않으면 그 테스트는 아무것도 보지 않는다.
  *
  * <p><b>동시 첫 실패의 교착은 여기서 보지 않는다</b>(AU-23 완료 기준 (c)). H2 는 InnoDB 의 간격 락을 재현하지 않는다 —
- * AU-18 의 앞 판 순서도 H2 에서는 녹색인 채 실 MySQL 에서 교착했다(sp-docs/domain-model.md §2.5 의 블록인용). 그 회귀는
- * 앱으로 실 MySQL 에서 잰다(sp-docs I-13).
+ * AU-18 의 앞 판 순서도 H2 에서는 녹색인 채 실 MySQL 에서 교착했다(sp-docs/domain-model.md §2.5 의 블록인용). AU-23 뒤의
+ * 앱은 2026-11-23 에 실 MySQL 에서 쟀고 동시 첫 실패의 교착이 0 이었다(sp-docs I-13, sp-board {@code df3c72e}).
  */
 @SpringBootTest
 @AutoConfigureMockMvc

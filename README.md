@@ -152,7 +152,7 @@ rate-limit:
 | 환경변수 | 기본값 | 설명 |
 | --- | --- | --- |
 | `DB_PASSWORD` | **없음** | MySQL 비밀번호. 없으면 `Access denied ... (using password: YES)`로 기동 실패 — 비밀번호가 틀린 것이 아니라 값이 없는 것이다 |
-| `JWT_PRIVATE_KEY_LOCATION` | **없음** | 개인키 **경로** (`file:`·`classpath:`). PEM 본문이 아니다 |
+| `JWT_PRIVATE_KEY_LOCATION` | **없음** | 개인키 **경로** (`file:`·`classpath:`). PEM 본문이 아니다. `classpath:`는 `bootRun`·IntelliJ에서만 닿는다 — jar에는 `.pem`·`.p8`·`.key` 개인키를 넣지 않으므로 jar로 띄우며 `classpath:`를 주면 기동이 실패한다 (`sp-docs/security.md` §3) |
 | `ADMIN_PASSWORD_HASH` | **없음** | ADMIN seed의 BCrypt 해시. 없으면 마이그레이션 전에 기동이 실패한다 |
 | `CORS_ALLOWED_ORIGINS` | **없음** | 허용 오리진 목록(쉼표 구분). 비었거나 `*`가 섞이면 기동 실패 |
 | `MAIL_HOST` | **없음** | SMTP 서버. 비었거나 해석되지 않으면 기동 실패. 로컬은 Mailpit `localhost` |

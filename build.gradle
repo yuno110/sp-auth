@@ -68,6 +68,12 @@ tasks.named('test') {
 	systemProperty 'spring.profiles.active', 'test'
 }
 
+// 커밋하지 않는 비밀은 jar 에도 넣지 않는다 (sp-docs/tech-stack.md §3.3)
+tasks.withType(Jar).configureEach {
+	exclude 'application-local.yml*', '**/*.p8', '**/*.key', '**/*.env'
+	exclude { it.name.endsWith('.pem') && it.name != 'jwt-public.pem' }
+}
+
 // ADMIN seed 의 BCrypt 해시를 만든다 (sp-docs/tech-stack.md §4.2.1).
 // 해시는 커밋하지 않는다 — V3 는 Flyway placeholder 를 쓰고, 로컬 값은
 // application-local.yml 에 넣는다 (sp-docs/requirements/member.md §10.2).
