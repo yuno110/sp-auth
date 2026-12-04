@@ -25,7 +25,8 @@ spring:
   # 메일 — 로컬의 SMTP 는 Mailpit 이다 (sp-docs/tech-stack.md §4.7.1). Docker 없이 실행 파일 하나다.
   #   버전: v1.33.1. 버전은 작업 항목이 고정한다(§4.7.1) — AU-14 가 2026-11-13 의 최신 릴리스로 정했다
   #   받기: https://github.com/axllent/mailpit/releases/tag/v1.33.1 (Windows 는 mailpit-windows-amd64.zip)
-  #   실행: mailpit — SMTP localhost:1025, 웹 화면·API localhost:8025 (Mailpit 의 기본값)
+  #   실행: mailpit — SMTP localhost:1025, 웹 화면·API localhost:8025. 포트가 Mailpit 의 기본값이고, 인자 없이 띄운
+  #         Mailpit 은 모든 인터페이스에 열렸다 (WSL 에서 본 것이다 — §4.7.1)
   # Mailpit 은 인증을 받지 않으므로 username·password 를 둘 다 빈 값으로 둔다. 하나만 채우면 기동이
   # 실패한다. Mailpit 이 꺼져 있으면 가입은 201 이지만 메일이 나가지 않고 발송 실패가 WARN 로그로만 남는다
   mail:

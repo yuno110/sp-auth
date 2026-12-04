@@ -46,8 +46,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * 보내지 않는다 — SMTP 에 접속하지 않는다.
  *
  * <p><b>로그 문턱의 기동 가드를 지나 뜬다</b> (sp-docs/plan/phase2-auth-member.md AU-26 의 (f)). 그 가드
- * ({@link LoggingStartupGuard})는 이 컨텍스트에서 테스트 JVM 의 시스템 속성·환경변수·입력 인자를 본다 — 그 JVM 에 가드 표의 키나
- * 값을 싣는 로그 선택을 주고 돌리면 이 컨텍스트는 뜨지 않는다.
+ * ({@link LoggingStartupGuard})는 이 컨텍스트에서 테스트 JVM 의 시스템 속성·환경변수·입력 인자를 본다 — 그 JVM 에 가드
+ * 표(sp-docs/conventions.md §8.2)의 판정에 걸리는 설정을 주고 돌리면 이 컨텍스트는 뜨지 않는다.
  *
  * <p><b>운영 블록의 INFO 문턱에 기대지 않는다</b> (sp-docs/plan/phase2-auth-member.md AU-26 의 (g)). 테스트는 한 JVM 의
  * 로거 컨텍스트를 나눠 쓰고 Boot 는 로깅을 한 번 초기화하면 다시 하지 않아, 이 컨텍스트가 {@code logback-spring.xml} 의

@@ -88,8 +88,9 @@ import org.w3c.dom.NodeList;
  * <p>정리는 이 클래스가 만든 계정({@code au25-} 접두어)과 그 계정의 토큰 행을 지운다. H2 는 테스트 클래스 사이에 공유되므로
  * (sp-docs/tech-stack.md §5.3) seed 는 남긴다.
  *
- * <p>운영 프로파일의 INFO 문턱은 설정 파일의 내용과, 이 테스트 프로파일의 로거 컨텍스트에 문턱이 남지 않았는지로 본다
- * (sp-docs/plan/phase2-auth-member.md AU-27, AU-26 의 (g)). 문턱이 실제로 줄을 막는지는 이 JVM 의 컨텍스트로 재지 않는다.
+ * <p>운영 프로파일의 INFO 문턱은 설정 파일의 내용, Boot 가 클래스패스에서 그 파일을 고르는지, 이 테스트 프로파일의 로거 컨텍스트에
+ * 문턱이 남지 않았는지로 본다 (sp-docs/plan/phase2-auth-member.md AU-27·AU-29, AU-26 의 (g)). 문턱이 실제로 줄을 막는지는 이 JVM 의
+ * 컨텍스트로 재지 않는다.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -114,6 +115,11 @@ class LogbackSpringConfigTest {
 
 	/** 프로파일을 가리지 않는 UNIQUE 충돌의 필터 클래스 (sp-docs/conventions.md §8.1). */
 	private static final String UNIQUE_CONFLICT_FILTER = "com.example.auth.global.config.ExpectedUniqueConflictLogFilter";
+
+	/** 설정 파일이 포함하는 Boot 의 리소스 (sp-docs/tech-stack.md §4.8). */
+	private static final List<String> INCLUDED_RESOURCES = List.of(
+			"org/springframework/boot/logging/logback/defaults.xml",
+			"org/springframework/boot/logging/logback/console-appender.xml");
 
 	@DynamicPropertySource
 	static void jwtPrivateKey(DynamicPropertyRegistry registry) {
@@ -311,10 +317,10 @@ class LogbackSpringConfigTest {
 	}
 
 	/**
-	 * 검증 표 <b>「{@code logback-spring.xml} 의 내용」</b> (sp-docs/plan/phase2-auth-member.md AU-27 — AU-26 의 (e) 를 대신한다).
-	 * 파일이 sp-docs/tech-stack.md §4.8 의 요건대로인지 본다 — 포함하는 리소스, 운영 블록({@code <springProfile name="prod">})의 자리와
-	 * 내용, TurboFilter, UNIQUE 충돌의 필터(sp-docs/conventions.md §8.1)의 자리다. AU-25 의 「{@code <springProfile>} 이 없다」 도 이
-	 * 단언이 대신한다.
+	 * 검증 표 <b>「{@code logback-spring.xml} 의 내용」</b> (sp-docs/plan/phase2-auth-member.md AU-27·AU-29 — AU-26 의 (e) 를 대신한다).
+	 * 파일이 sp-docs/tech-stack.md §4.8 의 요건대로인지 본다 — {@code configuration} 의 {@code scan}, 포함하는 리소스, 운영
+	 * 블록({@code <springProfile name="prod">})의 자리와 내용, TurboFilter, UNIQUE 충돌의 필터(sp-docs/conventions.md §8.1)의 자리다.
+	 * AU-25 의 「{@code <springProfile>} 이 없다」 도 이 단언이 대신한다.
 	 *
 	 * <p>프로파일마다 컨텍스트를 띄워 보지 않고 파일을 XML 로 읽는다 — 테스트는 한 JVM 의 로거 컨텍스트를 나눠 쓰고 Boot 는 로깅을 한
 	 * 번 초기화하면 다시 하지 않아, 운영 블록이 읽히는지는 실행 순서에 달린다. 클래스 이름은 리터럴로 적고, 그 이름으로 읽은 클래스가
@@ -326,10 +332,13 @@ class LogbackSpringConfigTest {
 	 * {@code ElementSelector}), {@code turboFilter} 는 그런 규칙이 없어 로거 컨텍스트의 속성 이름으로 맞추므로 첫 글자 말고는 글자
 	 * 그대로다(같은 jar 의 {@code AggregationAssessor}·{@code BeanUtil} — 2026-12-03 1.5.34 javap). 다르게 세면 문턱이 걸리지 않거나
 	 * 비켜 가는 파일이 녹색으로 지나간다.
+	 *
+	 * <p><b>{@code scan} 은 값을 따지지 않고 없어야 한다.</b> 켜면 logback 이 바뀐 파일을 다시 읽을 때 Boot 가 아니라 자기 설정기로 읽어
+	 * {@code springProfile} 을 건너뛴다 — 문턱이 빠진다 (sp-docs/tech-stack.md §4.8).
 	 */
 	@Test
-	@DisplayName("logback-spring.xml 은 Boot 의 두 리소스만 포함하고, TurboFilter 는 운영 블록의 INFO 문턱과 블록 밖의 UNIQUE 충돌 필터 둘뿐이다")
-	void 설정_파일은_두_리소스만_포함하고_두_필터만_건다() throws Exception {
+	@DisplayName("logback-spring.xml 은 scan 없이 Boot 의 두 리소스만 포함하고, TurboFilter 는 운영 블록의 INFO 문턱과 블록 밖의 UNIQUE 충돌 필터 둘뿐이다")
+	void 설정_파일은_scan_없이_두_리소스만_포함하고_두_필터만_건다() throws Exception {
 		ClassPathResource file = new ClassPathResource("logback-spring.xml");
 		assertThat(file.exists()).as("Boot 가 읽는 자리에 설정 파일이 있다").isTrue();
 		Element configuration;
@@ -340,12 +349,12 @@ class LogbackSpringConfigTest {
 		List<Element> springProfiles = 요소(configuration, "springProfile"::equalsIgnoreCase);
 		List<Element> turboFilters = 요소(configuration, name -> "turboFilter".equals(StringUtils.uncapitalize(name)));
 
+		assertThat(configuration.hasAttribute("scan")).as("configuration 에 scan 이 없다").isFalse();
+
 		assertThat(includes)
 				.as("포함하는 리소스는 Boot 의 defaults.xml·console-appender.xml 둘뿐이고 resource 로 적는다")
 				.extracting(include -> include.getAttribute("resource"))
-				.containsExactlyInAnyOrder(
-						"org/springframework/boot/logging/logback/defaults.xml",
-						"org/springframework/boot/logging/logback/console-appender.xml");
+				.containsExactlyInAnyOrderElementsOf(INCLUDED_RESOURCES);
 
 		assertThat(springProfiles).as("springProfile 요소는 운영 블록 하나다").hasSize(1);
 		Element 운영_블록 = springProfiles.get(0);
@@ -365,6 +374,32 @@ class LogbackSpringConfigTest {
 		assertThat(ClassUtils.isPresent(THRESHOLD_FILTER, loader)).as("INFO 문턱으로 적은 이름의 클래스가 있다").isTrue();
 		assertThat(TurboFilter.class).as("그 이름으로 읽은 클래스는 logback 의 TurboFilter 다")
 				.isAssignableFrom(ClassUtils.resolveClassName(THRESHOLD_FILTER, loader));
+	}
+
+	/**
+	 * 검증 표 <b>「클래스패스의 로그 설정 파일」</b> (sp-docs/plan/phase2-auth-member.md AU-29, sp-docs/tech-stack.md §4.8). 위 단언은
+	 * 클래스패스의 {@code logback-spring.xml} 하나를 읽고 포함하는 리소스는 이름만 본다 — 그것이 Boot 와 logback 이 읽는 파일인지는
+	 * 클래스패스에 무엇이 더 있는지에 달렸다. Boot 는 정해진 이름을 차례로 찾아 처음 있는 파일 하나만 읽고, 같은 경로가 둘이면 클래스패스의
+	 * 앞엣것이 읽힌다. main·test 의 리소스와 의존성을 함께 본다.
+	 *
+	 * <p>먼저 고르는 이름은 Boot 가 찾는 차례대로 적었다(spring-boot 3.5.16 의 {@code LogbackLoggingSystem}·{@code AbstractLoggingSystem}
+	 * — 2026-12-04 javap). {@code .groovy} 도 Boot 는 XML 로 읽는다.
+	 */
+	@Test
+	@DisplayName("클래스패스에서 Boot 가 고르는 로그 설정 파일은 logback-spring.xml 하나이고, 포함하는 Boot 의 두 리소스도 저마다 하나다")
+	void 클래스패스에서_Boot_가_고르는_설정_파일은_하나다() {
+		ClassLoader loader = getClass().getClassLoader();
+		List<String> 먼저_고르는_이름 = List.of(
+				"logback-test.groovy", "logback-test.xml", "logback.groovy", "logback.xml",
+				"logback-test-spring.groovy", "logback-test-spring.xml", "logback-spring.groovy");
+
+		assertThat(먼저_고르는_이름.stream().flatMap(loader::resources))
+				.as("Boot 가 logback-spring.xml 보다 먼저 고르는 파일이 없다")
+				.isEmpty();
+		assertThat(loader.resources("logback-spring.xml")).as("logback-spring.xml 은 하나다").hasSize(1);
+		for (String resource : INCLUDED_RESOURCES) {
+			assertThat(loader.resources(resource)).as("포함하는 Boot 의 %s 은 하나다", resource).hasSize(1);
+		}
 	}
 
 	/**

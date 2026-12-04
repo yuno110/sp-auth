@@ -18,8 +18,9 @@ import org.slf4j.Marker;
  * {@code SQL Error: …} 줄, 로거의 수준, 다른 제약의 위반과 다른 SQL 오류의 ERROR 는 그대로다 — 이유는 §8.1 의 규칙 표다.
  *
  * <p><b>부분 일치다.</b> H2 는 프로젝트의 테스트 URL 에서 {@code "public.uk_account_email_INDEX_4 ON …"} 로 냈다 (2026-11-25
- * AU-25 실측). MySQL 은 {@code Duplicate entry '…' for key 'account.uk_account_email'} 모양으로 낼 것으로 본다 (§8.1 의 추정 —
- * 실 MySQL 은 재지 않았다). 대소문자는 DB 와 설정에 따라 다르다.
+ * AU-25 실측). MySQL 의 위반 문면({@code Duplicate entry '…' for key '…'})에도 이 이름이 들었다 — 2026-11-25 I-15 가 실 MySQL
+ * 8.0.46 에서 가입의 충돌로 쟀고, 이 필터를 건 재측정에서는 이 이름이 든 ERROR 가 없었다 (§8.1 의 「무엇이 남나」). 대소문자는 DB 와
+ * 설정에 따라 다르다.
  *
  * <p><b>문면이 {@code null} 인 호출은 판정하지 않는다({@link FilterReply#NEUTRAL}).</b> logback 은 {@code isErrorEnabled()}
  * 같은 수준 검사에서도 TurboFilter 를 문면 없이 부른다. Hibernate 의 {@code logExceptions} 는 그 검사가 거짓이면 WARN 도

@@ -129,7 +129,7 @@ rate-limit:
 로컬은 Mailpit으로 메일을 받는다 (`sp-docs/tech-stack.md` §4.7.1). **Docker 없이 실행 파일 하나다.** 버전은 **v1.33.1**로 고정한다 — 템플릿(`application-local.yml.example`)의 주석과 같다.
 
 1. https://github.com/axllent/mailpit/releases/tag/v1.33.1 에서 운영체제에 맞는 파일을 받아 푼다 (Windows는 `mailpit-windows-amd64.zip`)
-2. 인자 없이 실행한다 — SMTP `localhost:1025`, 웹 화면·API `localhost:8025` (Mailpit의 기본값)
+2. 인자 없이 실행한다 — SMTP `localhost:1025`, 웹 화면·API `localhost:8025`. 포트가 Mailpit의 기본값이고, 인자 없이 띄운 Mailpit은 모든 인터페이스에 열렸다 (WSL에서 본 것이다 — `sp-docs/tech-stack.md` §4.7.1)
 
 받은 메일은 http://localhost:8025 에서 본다. 인증을 받지 않으므로 `application-local.yml`의 `spring.mail.username`·`password`는 둘 다 빈 값이다.
 
