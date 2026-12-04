@@ -23,9 +23,10 @@ import org.springframework.core.env.Profiles;
 // 변경 시 세 서비스를 함께 고친다.
 
 /**
- * 운영 프로파일의 INFO 문턱({@link InfoThresholdLogFilter})을 비켜 가는 설정이 있으면 기동을 실패시킨다 — sp-docs/conventions.md
- * §8.2 의 가드 표의 키와, JVM 의 로그 가운데 값을 싣는 선택이다. 이름의 목록과 근거는 sp-docs/plan/phase2-auth-member.md 의 AU-26 이
- * 갖는다. 키는 값을 따지지 않고 있으면 실패한다 — 빈 값도 그렇다.
+ * 운영 프로파일의 INFO 문턱({@link InfoThresholdLogFilter})이 막지 못하는 로그 출력을 켜는 설정이 있으면 기동을 실패시킨다 —
+ * sp-docs/conventions.md §8.2 의 가드 표의 키와, JVM 의 로그 가운데 값을 싣는 선택이다. 이름의 목록과 근거는
+ * sp-docs/plan/phase2-auth-member.md 의 AU-26·AU-28 이 갖는다. 키는 값을 따지지 않고 있으면 실패한다 — 빈 값도 그렇다. Boot 의 참·거짓
+ * 키({@link #BOOLEAN_KEYS})는 값을 보아 참이면 실패한다.
  *
  * <p><b>운영 프로파일은 {@code acceptsProfiles} 로 가른다.</b> 활성 프로파일에 들거나, 활성 프로파일이 없을 때 기본 프로파일에 들면
  * 운영이다 — 문턱을 거는 운영 블록({@code <springProfile>})과 같은 판정이다. 활성 프로파일의 목록만 보면 기본 프로파일로 켠 운영에서
@@ -33,9 +34,12 @@ import org.springframework.core.env.Profiles;
  *
  * <p><b>키를 읽는 쪽이 보는 출처와 이름 꼴로 본다.</b>
  * <ul>
- *   <li>{@code logging.config} 는 Boot 의 로깅 리스너처럼 Environment 로 본다 — 환경변수·{@code -D}·{@code SPRING_APPLICATION_JSON}·
- *       기동 인자·설정 파일이 모두 거기 든다</li>
- *   <li>시스템 속성만 읽는 키는 JVM 의 시스템 속성으로 본다</li>
+ *   <li>Boot 가 읽는 키는 Boot 처럼 Environment 로 본다 — 환경변수·{@code -D}·{@code SPRING_APPLICATION_JSON}·기동 인자·설정 파일이 모두
+ *       거기 든다</li>
+ *   <li>Hibernate 의 이름은 Boot 가 넘기는 JPA 속성의 맵({@code spring.jpa.properties})의 키로 본다 — 이름 하나로 찾으면 대괄호 꼴
+ *       ({@code spring.jpa.properties[hibernate.show_sql]})을 놓친다. 그 가운데 Hibernate 가 JVM 의 시스템 속성으로도 받는 이름은 시스템
+ *       속성으로도 본다</li>
+ *   <li>시스템 속성으로 읽는 키는 JVM 의 시스템 속성으로 본다</li>
  *   <li>log4j-api 의 키는 JVM 의 시스템 속성과 환경변수로, 출처마다 log4j-api 의 정규형과 이름 그대로를 본다. 환경변수는 Spring 의
  *       Environment 로 보지 않는다 — Spring 은 {@code spring.getenv.ignore} 가 켜지면 환경변수를 읽지 않지만 log4j-api 는 JVM 의 것을
  *       직접 읽는다. 환경변수의 이름은 대소문자를 가리지 않고 견준다 — log4j-api 가 이름 그대로를 찾는 {@code System.getenv(String)} 은
@@ -50,9 +54,9 @@ import org.springframework.core.env.Profiles;
  * 뒤, Boot 가 그 키로 로깅 설정을 읽기 전에 기동을 멈춘다. 등록은 {@code META-INF/spring.factories} 다. 문턱과 한 클래스로 묶지
  * 않는다 — {@code logging.config} 가 설정 파일을 바꾸면 문턱은 생기지도 않는다.
  *
- * <p><b>실패 메시지는 이름만 싣는다</b> — 키의 이름, Connector/J 의 속성이면 그 속성을 찾은 자리의 이름, JVM 의 로그면 태그 묶음이나
- * 플래그의 이름이다. 값·URL·입력 인자는 싣지 않는다 — URL 에 비밀번호를 단 배포가 있을 수 있고, 입력 인자의 목록에는 {@code -D} 의 값이
- * 있다.
+ * <p><b>실패 메시지는 이름만 싣는다</b> — 키의 이름, JPA 속성이나 Connector/J 의 속성이면 그 이름과 찾은 자리의 이름, JVM 의 로그면 태그
+ * 묶음이나 플래그의 이름이다. 값·URL·입력 인자는 싣지 않는다 — URL 에 비밀번호를 단 배포가 있을 수 있고, 입력 인자의 목록에는 {@code -D}
+ * 의 값이 있다.
  *
  * <p>판정({@link #check})은 JVM 의 시스템 속성·환경변수·입력 인자를 값으로 받는다 — 기동 때는 JVM 의 것을 넘기고, 단위 테스트는 JVM 의
  * 상태를 바꾸지 않고 지어 넣는다.
@@ -62,8 +66,46 @@ public class LoggingStartupGuard implements EnvironmentPostProcessor {
 	/** 운영 프로파일의 이름. 서비스의 상수를 부르지 않는다 — 이 클래스는 복제본이다 (sp-docs/conventions.md §7.1). */
 	private static final String PROD_PROFILE = "prod";
 
-	/** Boot 의 로깅 리스너가 Environment 로 읽는 키 — 다른 logback 설정을 읽게 해 문턱을 없앤다. */
-	private static final String LOGGING_CONFIG = "logging.config";
+	/** Boot 가 Environment 로 읽는 키 — 있으면 실패한다. */
+	private static final List<String> SETTING_KEYS = List.of(
+			// 다른 logback 설정을 읽게 해 문턱을 없앤다
+			"logging.config",
+			// 그 자리의 파일을 배너로 표준 출력에 쓰고 자리표시자를 푼다 — 설정 파일을 고르면 그 파일이 받는 비밀이 나온다
+			"spring.banner.location");
+
+	/**
+	 * Boot 의 참·거짓 키 — 참이면 실패한다. 거짓은 그 출력을 끄는 값이고, 운영 설정 파일이 {@code spring.jpa.show-sql} 을 거짓으로 적는다 —
+	 * 있는지만 보면 운영이 뜨지 않는다. 참의 꼴은 옮겨 적지 않고 Boot 가 그 키를 읽는 {@link Binder} 에 맡긴다.
+	 */
+	private static final List<String> BOOLEAN_KEYS = List.of(
+			// Tomcat 이 접속 주소와 쿼리가 든 요청 줄을 logback 밖의 파일에 쓴다
+			"server.tomcat.accesslog.enabled",
+			// Spring MVC 가 처리한 예외의 메시지를 WARN 으로 남긴다 — 본문 검증의 예외면 거절된 값이 실린다
+			"spring.mvc.log-resolved-exception",
+			// Hibernate 가 SQL 을 표준 출력에 쓴다
+			"spring.jpa.show-sql");
+
+	/** Boot 가 Hibernate 에 넘기는 JPA 속성의 자리. */
+	private static final String JPA_PROPERTIES_PLACE = "spring.jpa.properties";
+
+	/** 그 자리에서 보는 Hibernate 의 이름 — 있으면 실패한다. Hibernate 가 읽는 이름 그대로 견준다. */
+	private static final List<String> JPA_PROPERTY_KEYS = List.of(
+			// SQL 을 표준 출력에, 느린 SQL 을 INFO 로 쓴다
+			"hibernate.show_sql",
+			"hibernate.log_slow_query",
+			"hibernate.session.events.log.LOG_QUERIES_SLOWER_THAN_MS",
+			// Hibernate 의 설정 파일 — 위의 이름이 가드가 열지 않는 파일로 들어온다
+			"hibernate.cfg_xml_file",
+			// Boot 의 DataSource 대신 여는 연결의 URL — Connector/J 의 속성이 가드가 URL 을 읽는 자리 밖으로 들어온다
+			"hibernate.connection.url",
+			"jakarta.persistence.jdbc.url",
+			"javax.persistence.jdbc.url");
+
+	/**
+	 * 서블릿 컨텍스트의 초기화 파라미터의 자리 — 안의 이름과 무관하게 하나라도 있으면 실패한다. Boot 는 웹 서버를 만든 뒤 그 이름과 값을
+	 * Environment 에 {@code -D}·환경변수·설정 파일보다 앞선 출처로 들인다 — 그 전에 도는 가드는 그 값을 보지 못한다.
+	 */
+	private static final String CONTEXT_PARAMETERS_PLACE = "server.servlet.context-parameters";
 
 	/** JVM 의 시스템 속성으로 보는 키 — 읽는 쪽이 시스템 속성으로 읽는다. */
 	private static final List<String> SYSTEM_PROPERTY_KEYS = List.of(
@@ -82,6 +124,11 @@ public class LoggingStartupGuard implements EnvironmentPostProcessor {
 			"jdk.internal.httpclient.debug",
 			// Hikari 가 연결 URL 과 드라이버 속성을 받는 설정 파일 — 가드는 그 파일을 열지 않는다
 			"hikaricp.configurationFile",
+			// Hibernate 가 JPA 속성의 바탕으로 읽는 이름 — 연결 URL 의 이름은 시스템 속성으로는 연결을 바꾸지 않아 넣지 않는다
+			"hibernate.show_sql",
+			"hibernate.log_slow_query",
+			"hibernate.session.events.log.LOG_QUERIES_SLOWER_THAN_MS",
+			"hibernate.cfg_xml_file",
 			// JDK 가 디버그·추적 출력을 표준 출력·표준 오류에, 또는 자기가 붙인 콘솔 핸들러로 바로 쓰게 하는 속성
 			"java.security.debug",
 			"java.security.auth.debug",
@@ -146,7 +193,8 @@ public class LoggingStartupGuard implements EnvironmentPostProcessor {
 
 	/**
 	 * Connector/J 의 진단 속성 — Connector/J 가 「Debugging/Profiling」 으로 묶은 속성, 그 속성을 켜는 설정 묶음을 고르는
-	 * {@code useConfigs}, 질의마다 부를 클래스를 고르는 {@code queryInterceptors} 다. 대소문자를 가리지 않고 견준다.
+	 * {@code useConfigs}, 질의마다 부를 클래스를 고르는 {@code queryInterceptors}, 예외 메시지에 질의·서버 상태·스레드 덤프를 붙이는 속성이다.
+	 * 대소문자를 가리지 않고 견준다.
 	 */
 	private static final List<String> CONNECTOR_J_PROPERTIES = List.of(
 			"logger",
@@ -171,7 +219,10 @@ public class LoggingStartupGuard implements EnvironmentPostProcessor {
 			"autoGenerateTestcaseScript",
 			"openTelemetry",
 			"useConfigs",
-			"queryInterceptors");
+			"queryInterceptors",
+			"dumpQueriesOnException",
+			"includeInnodbStatusInDeadlockExceptions",
+			"includeThreadDumpInDeadlockExceptions");
 
 	/** Boot 가 연결 URL 을 받는 자리 — 데이터소스, 그것을 덮는 Hikari 의 자리, Flyway 가 따로 여는 연결. */
 	private static final List<String> URL_PLACES = List.of(
@@ -204,9 +255,9 @@ public class LoggingStartupGuard implements EnvironmentPostProcessor {
 	}
 
 	/**
-	 * 운영 프로파일이면 가드 표의 키와 값을 싣는 로그 선택을 찾고, 하나라도 있으면 실패한다. 찾은 것을 모두 메시지에 싣는다 — 이름만이다.
+	 * 운영 프로파일이면 가드 표의 키와 값을 싣는 로그 선택을 판정하고, 하나라도 걸리면 실패한다. 걸린 것을 모두 메시지에 싣는다 — 이름만이다.
 	 *
-	 * @param environment 기동의 Environment — {@code logging.config} 와 Connector/J 의 자리를 여기서 읽는다
+	 * @param environment 기동의 Environment — 앱 설정의 키와 Connector/J 의 자리를 여기서 읽는다
 	 * @param systemProperties JVM 의 시스템 속성
 	 * @param environmentVariables JVM 의 환경변수
 	 * @param inputArguments JVM 의 입력 인자
@@ -219,9 +270,7 @@ public class LoggingStartupGuard implements EnvironmentPostProcessor {
 		Binder binder = Binder.get(environment);
 		Set<String> found = new LinkedHashSet<>();
 
-		if (binder.bind(LOGGING_CONFIG, String.class).isBound()) {
-			found.add("설정 키 " + LOGGING_CONFIG);
-		}
+		findSettings(binder, found);
 		for (String key : SYSTEM_PROPERTY_KEYS) {
 			if (systemProperties.containsKey(key)) {
 				found.add("시스템 속성 " + key);
@@ -238,8 +287,36 @@ public class LoggingStartupGuard implements EnvironmentPostProcessor {
 		findLogSelections(inputArguments, found);
 
 		if (!found.isEmpty()) {
-			throw new IllegalStateException("운영 프로파일에서 로그의 INFO 문턱을 비켜 가는 설정이 있다 — "
+			throw new IllegalStateException("운영 프로파일에서 INFO 문턱이 막지 못하는 로그 출력을 켜는 설정이 있다 — "
 					+ String.join(", ", found) + ". 그 설정을 지우고 다시 띄운다 (sp-docs/conventions.md §8.2).");
+		}
+	}
+
+	/** Boot 가 읽는 앱 설정의 키를 찾는다. Boot 처럼 바인드하므로 이름의 꼴과 참·거짓의 꼴이 Boot 와 같이 갈린다. */
+	private static void findSettings(Binder binder, Set<String> found) {
+		for (String key : SETTING_KEYS) {
+			if (binder.bind(key, String.class).isBound()) {
+				found.add("설정 키 " + key);
+			}
+		}
+		for (String key : BOOLEAN_KEYS) {
+			if (binder.bind(key, Boolean.class).orElse(false)) {
+				found.add("설정 키 " + key);
+			}
+		}
+		Map<String, String> jpaProperties = binder
+				.bind(JPA_PROPERTIES_PLACE, Bindable.mapOf(String.class, String.class))
+				.orElse(Map.of());
+		for (String key : JPA_PROPERTY_KEYS) {
+			if (jpaProperties.containsKey(key)) {
+				found.add("설정 키 " + JPA_PROPERTIES_PLACE + "." + key);
+			}
+		}
+		Map<String, String> contextParameters = binder
+				.bind(CONTEXT_PARAMETERS_PLACE, Bindable.mapOf(String.class, String.class))
+				.orElse(Map.of());
+		if (!contextParameters.isEmpty()) {
+			found.add("설정 키 " + CONTEXT_PARAMETERS_PLACE);
 		}
 	}
 
