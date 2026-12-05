@@ -33,6 +33,7 @@ import com.example.auth.support.InMemoryMailer;
 import com.example.auth.support.MailExecutorDrain;
 import com.example.auth.support.MutableClock;
 import com.example.auth.support.TestRsaKeys;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jayway.jsonpath.JsonPath;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -43,10 +44,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,6 +61,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -170,6 +175,13 @@ class AccountControllerTest {
 	 */
 	@Autowired
 	private JwtTokenProvider jwtTokenProvider;
+
+	/**
+	 * AU-31 — 가입을 거치지 않고 심는 계정의 비밀번호를 런타임에 인코딩한다. 해시를 테스트 파일에 적지 않는다
+	 * (sp-docs/requirements/member.md §10.2).
+	 */
+	@Autowired
+	private PasswordEncoder passwordEncoder;
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
@@ -1294,7 +1306,7 @@ class AccountControllerTest {
 			// 101자. 형식은 맞고(라벨 셋이 31자씩) 최대 100자만 넘는다
 			"{\"email\": \"a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com\"}"
 	})
-	@DisplayName("재발송의 email 이 생성과 같은 규칙을 어기면 400 C001 이고 fieldErrors 에 email 이다")
+	@DisplayName("재발송의 email 누락·빈 값·형식·길이 위반은 400 C001 이고 fieldErrors 에 email 이다")
 	void 재발송_형식_위반(String json) throws Exception {
 		this.mockMvc.perform(resend(json))
 				.andExpect(status().isBadRequest())
@@ -1635,7 +1647,7 @@ class AccountControllerTest {
 			// 101자. 형식은 맞고(라벨 셋이 31자씩) 최대 100자만 넘는다
 			"{\"email\": \"a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com\"}"
 	})
-	@DisplayName("재설정 요청의 email 이 생성과 같은 규칙을 어기면 400 C001 이고 fieldErrors 에 email 이다")
+	@DisplayName("재설정 요청의 email 누락·빈 값·형식·길이 위반은 400 C001 이고 fieldErrors 에 email 이다")
 	void 재설정_요청_형식_위반(String json) throws Exception {
 		this.mockMvc.perform(resetRequest(json))
 				.andExpect(status().isBadRequest())
@@ -2119,6 +2131,112 @@ class AccountControllerTest {
 				.filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
 				.map(ILoggingEvent::getFormattedMessage)
 				.toList();
+	}
+
+	// --- AU-31 가입과 중복 확인은 ASCII 로 된 이메일만 받는다 (sp-docs/plan/phase2-auth-member.md AU-31 의 검증 표) ---
+
+	/**
+	 * 형식은 맞지만 ASCII 의 영문·숫자·기호(U+0021–U+007E) 밖의 글자가 든 주소다 — 공백도 그 밖이다
+	 * (sp-docs/requirements/member.md §2.0). 가입과 중복 확인이 같은 입력을 본다. 둘의 판정이 같아야 「쓸 수 있다」 고 답한 주소로
+	 * 가입이 거부되지 않는다.
+	 */
+	static Stream<Arguments> ASCII_밖의_글자나_공백이_든_이메일() {
+		return Stream.of(
+				Arguments.of("한글", "사용자@example.com"),
+				Arguments.of("é", "us\u00E9r@example.com"),
+				Arguments.of("ZWSP(U+200B)", "us\u200Ber@example.com"),
+				Arguments.of("ı(U+0131)", "adm\u0131n@example.com"),
+				Arguments.of("전각 글자", "\uFF55ser@example.com"),
+				Arguments.of("비ASCII 도메인", "user@한글.kr"),
+				Arguments.of("따옴표 안의 공백", "\"a b\"@example.com"));
+	}
+
+	@ParameterizedTest(name = "가입 — {0}")
+	@MethodSource("ASCII_밖의_글자나_공백이_든_이메일")
+	@DisplayName("가입 — ASCII 밖의 글자나 공백이 든 이메일은 400 C001 이고 fieldErrors 는 email 1건이다. 계정이 생기지 않는다")
+	void 가입은_ASCII_로_된_이메일만_받는다(String 글자, String email) throws Exception {
+		이메일_형식_오류_1건이다(this.mockMvc.perform(가입_요청(email)));
+
+		assertThat(테스트가_만든_계정_수()).isZero();
+	}
+
+	@ParameterizedTest(name = "중복 확인 — {0}")
+	@MethodSource("ASCII_밖의_글자나_공백이_든_이메일")
+	@DisplayName("중복 확인 — ASCII 밖의 글자나 공백이 든 이메일은 400 C001 이고 fieldErrors 는 email 1건이다")
+	void 중복_확인은_ASCII_로_된_이메일만_받는다(String 글자, String email) throws Exception {
+		이메일_형식_오류_1건이다(checkEmail(email));
+	}
+
+	/**
+	 * 빈 값과 형식 오류는 1건이다 (sp-docs/api-contract.md §2.3). {@code 사용자} 는 형식도 글자도 어긴다 — 글자의 범위를 형식과 다른
+	 * 제약으로 두면 같은 문구가 2건이 된다. 빈 값은 그 범위가 빈 문자열을 받지 않으면 존재 검사와 함께 2건이 된다.
+	 */
+	@ParameterizedTest(name = "email = \"{0}\"")
+	@ValueSource(strings = {"", "사용자"})
+	@DisplayName("가입·중복 확인 — 빈 값, 형식도 글자도 어긴 이메일은 400 C001 이고 fieldErrors 는 email 1건이다")
+	void 빈_값과_형식_오류는_1건이다(String email) throws Exception {
+		이메일_형식_오류_1건이다(this.mockMvc.perform(가입_요청(email)));
+		이메일_형식_오류_1건이다(checkEmail(email));
+	}
+
+	/** 범위 안의 글자로 된 주소는 그대로 받는다 (sp-docs/requirements/member.md §2.0). */
+	@ParameterizedTest(name = "email = \"{0}\"")
+	@ValueSource(strings = {
+			"user@xn--bj0bj06e.kr", // 한글.kr 의 punycode
+			// @Email 이 로컬 파트에서 받는 기호 — 따옴표 밖에서 받는 것에 따옴표 안에서만 받는 것을 이었다
+			"!#$%&'*+-/=?^_`{|}~.\"(),:;<>@[\\\\]\"@example.com"
+	})
+	@DisplayName("가입·중복 확인 — punycode 도메인과 기호가 든 로컬 파트는 받는다. 중복 확인은 200 available = true, 가입은 201 이다")
+	void ASCII_로_된_이메일은_받는다(String email) throws Exception {
+		checkEmail(email)
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.available").value(true));
+
+		this.mockMvc.perform(가입_요청(email))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.email").value(email));
+	}
+
+	/**
+	 * 좁힌 것은 새 계정을 만드는 자리다 — 이미 있는 비ASCII 계정의 로그인과 재설정은 그대로다
+	 * (sp-docs/requirements/member.md §2.0). 가입이 그 주소를 받지 않으므로 리포지터리로 심는다.
+	 */
+	@ParameterizedTest(name = "email = \"{0}\"")
+	@ValueSource(strings = {"사용자@example.com", "user@한글.kr"})
+	@DisplayName("이미 있는 비ASCII 계정 — 로그인 200, 재설정 요청 202 와 저장된 주소로 메일 1통, 확인 204, 새 비밀번호로 로그인 200")
+	void 이미_있는_비ASCII_계정은_그대로다(String email) throws Exception {
+		Account account = Account.builder().email(email).password(this.passwordEncoder.encode(RAW_PASSWORD)).build();
+		account.markEmailVerified(CLOCK);
+		this.accountRepository.saveAndFlush(account);
+
+		this.mockMvc.perform(loginRequest(email, RAW_PASSWORD))
+				.andExpect(status().isOk());
+
+		String token = 재설정을_요청하고_토큰을_꺼낸다(email);
+		더_보낸_메일이_없다();
+		this.mockMvc.perform(resetConfirm(재설정_확인_본문(token, NEW_PASSWORD)))
+				.andExpect(status().isNoContent());
+
+		this.mockMvc.perform(loginRequest(email, NEW_PASSWORD))
+				.andExpect(status().isOk());
+	}
+
+	// --- AU-31 도우미 ---
+
+	/** 이메일을 JSON 으로 이스케이프해 싣는 가입 요청 — 따옴표와 역슬래시가 든 주소가 있다. */
+	private static MockHttpServletRequestBuilder 가입_요청(String email) throws Exception {
+		return createRequest(new ObjectMapper().writeValueAsString(Map.of("email", email, "password", RAW_PASSWORD)));
+	}
+
+	/** 400 {@code C001} 이고 {@code fieldErrors} 가 {@code email} 1건이다 (sp-docs/api-contract.md §2.3). */
+	private static void 이메일_형식_오류_1건이다(ResultActions result) throws Exception {
+		result.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.success").value(false))
+				.andExpect(jsonPath("$.data").isEmpty())
+				.andExpect(jsonPath("$.error.code").value("C001"))
+				.andExpect(jsonPath("$.error.fieldErrors.length()").value(1))
+				.andExpect(jsonPath("$.error.fieldErrors[0].field").value("email"))
+				.andExpect(jsonPath("$.error.fieldErrors[0].message").value(EMAIL_MESSAGE));
 	}
 
 	// --- AU-17 도우미 ---

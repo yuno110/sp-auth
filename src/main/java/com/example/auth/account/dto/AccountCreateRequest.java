@@ -20,7 +20,7 @@ import jakarta.validation.constraints.Size;
 public record AccountCreateRequest(
 
 		@NotBlank(message = EMAIL_MESSAGE)
-		@Email(message = EMAIL_MESSAGE)
+		@Email(regexp = EMAIL_CHARACTERS, message = EMAIL_MESSAGE)
 		@Size(max = EMAIL_MAX_LENGTH, message = EMAIL_MESSAGE)
 		String email,
 
@@ -39,6 +39,20 @@ public record AccountCreateRequest(
 
 	/** 이메일 최대 길이 (sp-docs/requirements/member.md §2). {@code account.email} 컬럼과 같다. */
 	public static final int EMAIL_MAX_LENGTH = 100;
+
+	/**
+	 * 가입과 중복 확인이 받는 이메일의 글자 — ASCII 의 영문·숫자·기호(U+0021–U+007E)다. 공백은 그 밖이다
+	 * (sp-docs/requirements/member.md §2.0). 재발송·재설정 요청({@link EmailRequest})과 로그인에는 걸지
+	 * 않는다 — 이미 있는 비ASCII 계정이 쓰는 자리다 (§2.0).
+	 *
+	 * <p><b>형식이 아니라 글자의 범위다.</b> 형식은 {@code @Email} 의 기본 구현이 판정하고, 이 값은 그
+	 * {@code regexp} 로 실려 기본 판정에 더해진다.
+	 *
+	 * <p><b>{@code @Pattern} 으로 따로 두지 않고 수량자는 {@code *} 다.</b> 빈 값과 형식 오류의
+	 * {@code fieldErrors} 는 1건이다 (sp-docs/api-contract.md §2.3). 따로 두면 형식도 글자도 어긴 값(예:
+	 * {@code 사용자})이, {@code +} 면 빈 값이 같은 문구를 두 건 싣는다.
+	 */
+	public static final String EMAIL_CHARACTERS = "[\\x21-\\x7E]*";
 
 	// 비밀번호 상수는 package-private 다. 이메일 쪽만 public 인 것은 비대칭이지만,
 	// 비밀번호를 파라미터로 받는 엔드포인트가 없어 밖에서 참조할 곳이 없다 (AGENTS.md 불변식 2).

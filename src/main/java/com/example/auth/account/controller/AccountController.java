@@ -168,7 +168,7 @@ public class AccountController {
 	 * 없는 값을 쓸 수 있다고 답하는 셈이고, 클라이언트가 생성에서 400 을 받아 같은 판정을 두 번
 	 * 하게 된다.
 	 *
-	 * <p>메시지와 길이는 {@link AccountCreateRequest} 의 상수를 그대로 쓴다 — 규칙을 두 군데
+	 * <p>메시지·글자의 범위·길이는 {@link AccountCreateRequest} 의 상수를 그대로 쓴다 — 규칙을 두 군데
 	 * 적지 않기 위해서다. 누락은 {@code MissingServletRequestParameterException},
 	 * 나머지는 메서드 검증이 걸러낸다 (둘 다 {@code GlobalExceptionHandler} 가 {@code C001} 로 변환).
 	 */
@@ -176,7 +176,7 @@ public class AccountController {
 	public ApiResponse<CheckResponse> checkEmail(
 			@RequestParam
 			@NotBlank(message = AccountCreateRequest.EMAIL_MESSAGE)
-			@Email(message = AccountCreateRequest.EMAIL_MESSAGE)
+			@Email(regexp = AccountCreateRequest.EMAIL_CHARACTERS, message = AccountCreateRequest.EMAIL_MESSAGE)
 			@Size(max = AccountCreateRequest.EMAIL_MAX_LENGTH, message = AccountCreateRequest.EMAIL_MESSAGE)
 			String email) {
 
