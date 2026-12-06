@@ -166,15 +166,20 @@ class RefreshTokenRepositoryTest {
 	}
 
 	/**
-	 * {@code V2} 를 고치지 않고 {@code V4} 를 더했으므로 이력에 넷이 모두 남아야 한다
-	 * (sp-docs/plan/phase1.md §2.4). 체크섬이 어긋나면 컨텍스트가 기동하지 못해 이 테스트는
+	 * {@code V2} 를 고치지 않고 {@code V4} 를 더했으므로 이력에 {@code V1}~{@code V4} 가 모두 남아야 한다
+	 * (sp-docs/plan/phase1.md §2.4). 단언은 뒤에 더한 {@code V5}·{@code V9} 도 본다. 체크섬이 어긋나면 컨텍스트가 기동하지 못해 이 테스트는
 	 * 실행조차 되지 않는다 — {@code ddl-auto: validate} 통과도 같다.
+	 *
+	 * <p><b>{@code V9} 는 이 이력으로만 보인다</b> (sp-docs/plan/phase2-auth-member.md AU-32). 표의
+	 * 콜레이션을 적는 파일인데 H2 는 그 문장을 읽고 아무것도 하지 않는다 (sp-docs/domain-model.md §7).
+	 * 파일 이름이 Flyway 의 꼴을 어기면 Flyway 가 그 파일을 건너뛰고 기동은 성공한다. 포함으로 보므로
+	 * 뒤에 버전이 늘어도 깨지지 않는다.
 	 *
 	 * <p>엔티티의 {@code length} 와 실제 컬럼 폭을 함께 본다. <b>Hibernate 의 {@code validate} 는
 	 * 길이를 비교하지 않으므로</b> 둘이 어긋나도 기동은 성공한다.
 	 */
 	@Test
-	@DisplayName("Flyway 가 V1~V5 를 적용했고 엔티티의 length 가 실제 컬럼 폭과 같다")
+	@DisplayName("Flyway 가 V1~V5 와 V9 를 적용했고 엔티티의 length 가 실제 컬럼 폭과 같다")
 	void 마이그레이션과_엔티티가_일치한다() throws Exception {
 		List<?> applied = em.getEntityManager()
 				.createNativeQuery("select version from flyway_schema_history "
@@ -182,6 +187,9 @@ class RefreshTokenRepositoryTest {
 				.getResultList();
 
 		assertThat(applied).map(String::valueOf).contains("1", "2", "3", "4", "5");
+		assertThat(applied).map(String::valueOf)
+				.as("V9 가 성공으로 적용됐다 — 이름이 V<버전>__<설명>.sql 꼴을 어기면 Flyway 는 그 파일을 건너뛴다")
+				.contains("9");
 
 		Number width = (Number) em.getEntityManager()
 				.createNativeQuery("select character_maximum_length from information_schema.columns "

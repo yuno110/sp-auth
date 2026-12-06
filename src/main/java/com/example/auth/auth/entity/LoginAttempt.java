@@ -40,7 +40,8 @@ public class LoginAttempt {
 
 	/**
 	 * {@link #emailKeyOf(String)} 로 만든 키. 컬럼의 문자셋·콜레이션이 {@code account.email} 과 같아야
-	 * 한다 — 그것은 마이그레이션이 정한다({@code V8__create_login_attempt.sql}).
+	 * 한다 — 그것은 마이그레이션이 정한다. 문자셋은 {@code V8__create_login_attempt.sql} 이, 콜레이션은
+	 * {@code V9__pin_table_collation.sql} 이 적는다 (sp-docs/domain-model.md §2.5).
 	 */
 	@Column(name = "email_key", nullable = false, length = 100, unique = true)
 	private String emailKey;
