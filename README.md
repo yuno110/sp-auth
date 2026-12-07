@@ -6,7 +6,7 @@
 | --- | --- |
 | 포트 | 8083 |
 | 데이터베이스 | `sp_auth` (MySQL 8.0) |
-| 소유 테이블 | `account`, `refresh_token` |
+| 소유 테이블 | `sp-docs/domain-model.md` §2 |
 | 기본 패키지 | `com.example.auth` |
 | JWT 역할 | **발급(서명)** — RS256 RSA **개인키** 보유 |
 | 작업 항목 접두어 | `AU-xx` |
@@ -23,7 +23,7 @@ git clone https://github.com/yuno110/sp-docs.git ../sp-docs
 | --- | --- |
 | 무슨 문서를 읽어야 하나 | `sp-docs/README.md` |
 | 지금 할 일 | [`docs/checklist.md`](docs/checklist.md) |
-| 작업 항목의 상세 | `sp-docs/plan/phase1.md` §4 |
+| 작업 항목의 상세 | `sp-docs/plan/phase1.md` §4. 2차 항목(`D-20`이 세웠다)은 `sp-docs/plan/phase2-auth-member.md` |
 | 구현·테스트 절차 | `sp-docs/process/dev-workflow.md` |
 | 엔드포인트·에러 코드·JWT Claim | `sp-docs/api-contract.md` |
 | 엔티티·컬럼 | `sp-docs/domain-model.md` §2 |
