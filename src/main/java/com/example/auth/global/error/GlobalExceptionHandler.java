@@ -38,11 +38,24 @@ public class GlobalExceptionHandler {
 
 	private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+	/**
+	 * {@link BusinessException} 을 그 코드의 응답으로 바꾼다.
+	 *
+	 * <p><b>토큰 인증의 거부({@link TokenAuthenticationException})만 그 코드의 챌린지를 {@code WWW-Authenticate} 로
+	 * 싣는다</b> (sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」). 코드로 가르지 않는다 — 재발급이 본문의
+	 * Refresh Token 을 거부한 것도 같은 코드의 {@code BusinessException} 이고 그 401 에는 싣지 않는다 (§2.1). 갈래는
+	 * 처리기를 늘리지 않고 여기 둔다 — 핸들러 집합은 세 서비스가 같다 (sp-docs/conventions.md §6.1).
+	 */
 	@ExceptionHandler(BusinessException.class)
 	public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException e) {
 		ErrorCode errorCode = e.getErrorCode();
 		log.warn("business exception: {}", errorCode.getCode());
-		return toResponse(errorCode);
+		ResponseEntity.BodyBuilder response = ResponseEntity.status(errorCode.getStatus());
+		if (e instanceof TokenAuthenticationException) {
+			errorCode.challenge().ifPresent(challenge -> response.header(HttpHeaders.WWW_AUTHENTICATE, challenge));
+		}
+		ErrorResponse error = new ErrorResponse(errorCode.getCode(), errorCode.getMessage(), List.of());
+		return response.body(ApiResponse.failure(error));
 	}
 
 	/** {@code @Valid} 검증 실패. 필드별 메시지를 {@code fieldErrors} 에 담는다. */

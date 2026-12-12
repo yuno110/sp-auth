@@ -1,5 +1,6 @@
 package com.example.auth.global.error;
 
+import java.util.Optional;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -53,5 +54,21 @@ public enum ErrorCode {
 	private final HttpStatus status;
 	private final String code;
 	private final String message;
+
+	/**
+	 * 이 코드의 401 이 싣는 {@code WWW-Authenticate} 의 값 — 코드와 챌린지의 대응표다
+	 * (sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」). 표에 없는 코드는 비어 있다.
+	 *
+	 * <p>표는 값만 갖는다. 싣는 자리는 표를 읽는 쪽이 정한다 — 토큰 인증이 거부한 401(필터의 401 과, 인자 해석이
+	 * 토큰을 거부한 {@link TokenAuthenticationException} 의 401)에만 싣고, 재발급이 본문을 거부한 같은 코드의 401
+	 * 에는 싣지 않는다 (§8.5, §2.1).
+	 */
+	public Optional<String> challenge() {
+		return switch (this) {
+			case UNAUTHORIZED -> Optional.of("Bearer realm=\"sp\"");
+			case INVALID_TOKEN, EXPIRED_TOKEN -> Optional.of("Bearer realm=\"sp\", error=\"invalid_token\"");
+			default -> Optional.empty();
+		};
+	}
 
 }

@@ -16,6 +16,9 @@ import org.junit.jupiter.api.Test;
  * 다시 끌어오는 실수가 여기서 잡힌다 (§8.4 — 번호는 재사용하지 않는다). 같은 이유로 {@code C008}·
  * {@code C009} 를 공통 코드가 아니라 auth 접두어로 더하는 실수도 잡힌다 (§8.1 이 두 코드를 공통으로
  * 둔 이유를 적는다).
+ *
+ * <p>코드와 챌린지의 대응표(§8.5 의 「{@code WWW-Authenticate}」)는 sp-docs/plan/phase2-auth-member.md 의 AU-34 가
+ * 더했다.
  */
 class ErrorCodeTest {
 
@@ -54,6 +57,27 @@ class ErrorCodeTest {
 							throw new IllegalStateException("중복된 에러 코드: " + a);
 						},
 						LinkedHashMap::new));
+
+		assertThat(implemented).containsExactlyInAnyOrderEntriesOf(contract);
+	}
+
+	/**
+	 * 모든 코드를 훑어 챌린지가 있는 것만 모으고 §8.5 의 「{@code WWW-Authenticate}」 표의 리터럴과 견준다. 표에 다른
+	 * 코드가 들어가면(예: {@code A004}) 여기서 빨개진다 — 표를 읽는 자리가 그 코드를 지나지 않으면 HTTP 의 응답은
+	 * 그대로라 그쪽 테스트로는 드러나지 않는다.
+	 */
+	@Test
+	@DisplayName("챌린지가 있는 코드는 A001·A002·A003 이고 그 값이 api-contract.md §8.5 의 글자다")
+	void 챌린지의_대응표가_정본과_일치한다() {
+		Map<String, String> contract = new LinkedHashMap<>();
+		contract.put("A001", "Bearer realm=\"sp\"");
+		contract.put("A002", "Bearer realm=\"sp\", error=\"invalid_token\"");
+		contract.put("A003", "Bearer realm=\"sp\", error=\"invalid_token\"");
+
+		Map<String, String> implemented = new LinkedHashMap<>();
+		for (ErrorCode errorCode : ErrorCode.values()) {
+			errorCode.challenge().ifPresent(challenge -> implemented.put(errorCode.getCode(), challenge));
+		}
 
 		assertThat(implemented).containsExactlyInAnyOrderEntriesOf(contract);
 	}

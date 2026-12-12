@@ -1,8 +1,8 @@
 package com.example.auth.global.security;
 
 import com.example.auth.account.entity.Role;
-import com.example.auth.global.error.BusinessException;
 import com.example.auth.global.error.ErrorCode;
+import com.example.auth.global.error.TokenAuthenticationException;
 import org.springframework.core.MethodParameter;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -20,6 +20,9 @@ import org.springframework.web.method.support.ModelAndViewContainer;
  *
  * <p>인증이 없거나 principal 이 JWT 가 아니면 조용히 {@code null} 을 넣지 않고 예외를 던진다.
  * 기본값으로 메우면 인증 실패가 "익명 사용자"로 위장된다 (sp-docs/security.md §7).
+ *
+ * <p>거부는 {@link TokenAuthenticationException} 으로 던진다 — 토큰 인증이 거부한 401 이라 처리기가 그 코드의
+ * 챌린지를 {@code WWW-Authenticate} 로 싣는다 (sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」).
  */
 @Component
 public class CurrentAccountArgumentResolver implements HandlerMethodArgumentResolver {
@@ -39,7 +42,7 @@ public class CurrentAccountArgumentResolver implements HandlerMethodArgumentReso
 
 		Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
 		if (authentication == null || !(authentication.getPrincipal() instanceof Jwt jwt)) {
-			throw new BusinessException(ErrorCode.UNAUTHORIZED);
+			throw new TokenAuthenticationException(ErrorCode.UNAUTHORIZED);
 		}
 		return toLoginAccount(jwt);
 	}
@@ -51,7 +54,7 @@ public class CurrentAccountArgumentResolver implements HandlerMethodArgumentReso
 					Long.valueOf(jwt.getSubject()),
 					Role.valueOf(jwt.getClaimAsString(JwtTokenProvider.CLAIM_ROLE)));
 		} catch (IllegalArgumentException | NullPointerException e) {
-			throw new BusinessException(ErrorCode.INVALID_TOKEN);
+			throw new TokenAuthenticationException(ErrorCode.INVALID_TOKEN);
 		}
 	}
 

@@ -15,7 +15,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.example.auth.account.entity.Role;
 import com.example.auth.account.repository.AccountRepository;
 import com.example.auth.account.support.AccountReader;
+import com.example.auth.auth.entity.LoginAttempt;
 import com.example.auth.auth.repository.RefreshTokenRepository;
+import com.example.auth.global.error.BusinessException;
 import com.example.auth.global.security.JwtTokenProvider;
 import com.example.auth.global.security.SecurityErrorResponder;
 import com.example.auth.support.TestRsaKeys;
@@ -23,6 +25,7 @@ import com.example.auth.support.TestTokens;
 import com.example.securityprobe.CurrentAccountProbeController;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -30,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,9 +45,15 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -58,7 +68,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * sp-docs/plan/phase1.md §4 AU-04 의 "검증" 표 중 인가 쪽을 테스트로 옮긴 것이다. 이메일 인증·
  * 비밀번호 재설정·계정 목록의 경로, 무인증 경로에 실린 거부되는 토큰, CORS 의 노출 헤더는
  * sp-docs/plan/phase2-auth-member.md 의 AU-13 이, CORS 처리가 거부한 요청의 응답은 같은 계획의
- * AU-33 이 더했다.
+ * AU-33 이, 401 의 {@code WWW-Authenticate} 는 같은 계획의 AU-34 가 더했다.
  *
  * <p>업무 경로의 정본은 sp-docs/api-contract.md §2, 인프라 경로는 sp-docs/security.md §5.1.1 이다.
  *
@@ -73,6 +83,18 @@ class SecurityConfigTest {
 
 	/** application-test.yml 이 주는 테스트 전용 오리진. */
 	private static final String ALLOWED_ORIGIN = "http://localhost:3000";
+
+	/**
+	 * sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」 표 — {@code A001} 의 챌린지. 리터럴로 둔다 —
+	 * {@code ErrorCode} 에서 읽으면 그 표가 틀려도 녹색이다.
+	 */
+	private static final String A001_챌린지 = "Bearer realm=\"sp\"";
+
+	/** 같은 표 — {@code A002}·{@code A003} 의 챌린지. */
+	private static final String INVALID_TOKEN_챌린지 = "Bearer realm=\"sp\", error=\"invalid_token\"";
+
+	/** 재발급의 세션 없음이 싣는 토큰의 계정. 이 테스트는 계정을 만들지 않는다 — 세션이 없다는 것은 전제로 단언한다. */
+	private static final long 세션_없는_계정 = 3_434L;
 
 	@DynamicPropertySource
 	static void jwtPrivateKey(DynamicPropertyRegistry registry) {
@@ -97,6 +119,14 @@ class SecurityConfigTest {
 
 	@Autowired
 	private ApplicationContext applicationContext;
+
+	/** 재발급의 세션 없음에서 전제를 본다. */
+	@Autowired
+	private RefreshTokenRepository refreshTokenRepository;
+
+	/** 로그인 실패가 커밋한 {@code login_attempt} 행을 지운다. */
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
 
 	// --- 업무 경로 (sp-docs/api-contract.md §2) ---
 
@@ -171,8 +201,9 @@ class SecurityConfigTest {
 	 *
 	 * <p><b>케이스는 필터가 끊는 토큰으로 한다</b> — AU-13 의 완료 기준이다. claim 계약 위반(예:
 	 * 열거 밖 {@code role})은 여기서 단언하지 않는다 — AU-13 이 그 결과는 단언하지 말고 관측해
-	 * 보고하라고 정했고, 무인증 경로의 그 응답은 같은 계획 §5.3 이 정본 개정으로 넘겼다. auth 는 그
-	 * 계약을 {@code @CurrentAccount} 의 인자 해석에서 집행한다(§8.5 의 블록인용).
+	 * 보고하라고 정했고, 정본은 무인증 경로의 그 응답을 약속하지 않는다(sp-docs/api-contract.md §8.5 의
+	 * 「무인증 경로에 실린 토큰」). auth 는 그 계약을 {@code @CurrentAccount} 의 인자 해석에서
+	 * 집행한다(§8.5 의 블록인용).
 	 */
 	@ParameterizedTest(name = "{0} {1} + {2}")
 	@MethodSource("무인증_경로와_거부되는_토큰")
@@ -250,6 +281,15 @@ class SecurityConfigTest {
 				.andExpect(jsonPath("$.info.title").value("auth-service API"));
 	}
 
+	/**
+	 * health 는 인증 없이 열리고 200 {@code UP} 이다. <b>sp-docs/tech-stack.md §4.7 의 「{@code /actuator/health} 는
+	 * SMTP 를 따르지 않는다」 를 이 테스트가 묶는다</b> — 메일 헬스 지표를 켜면 SMTP 에 닿지 않는 이 컨텍스트에서
+	 * health 가 503 {@code DOWN} 이 되어 여기서 빨개진다(sp-docs/plan/phase1.md 의 D-46 이 쟀다). 그래서 기대값을
+	 * 위 클래스 javadoc 의 「401 이 아님」 꼴로 바꾸지 않는다 — 바꾸면 이 테스트의 그 묶음이 조용히 사라진다.
+	 *
+	 * <p>묶는 것은 test 프로파일의 컨텍스트다 — 다른 프로파일의 설정 파일이 그 지표를 켜는 것은 이 테스트가 보지
+	 * 않는다.
+	 */
 	@Test
 	@DisplayName("/actuator/health 는 인증 없이 열린다")
 	void actuator_health_는_열린다() throws Exception {
@@ -271,13 +311,19 @@ class SecurityConfigTest {
 						HttpStatus.NOT_FOUND.value());
 	}
 
+	/**
+	 * 진입점의 인가 실패다. 그 403 은 {@code WWW-Authenticate} 를 싣지 않는다 — 토큰을 거부한 것이 아니다
+	 * (sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」). 그 단언은 sp-docs/plan/phase2-auth-member.md
+	 * 의 AU-34 가 더했다.
+	 */
 	@Test
-	@DisplayName("유효한 토큰으로도 health 외의 actuator 경로는 403 A004 다")
+	@DisplayName("유효한 토큰으로도 health 외의 actuator 경로는 403 A004 이고 WWW-Authenticate 를 싣지 않는다")
 	void actuator_는_인증해도_막힌다() throws Exception {
 		this.mockMvc.perform(get("/actuator/beans").header(HttpHeaders.AUTHORIZATION, bearerToken()))
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code").value("A004"))
-				.andExpect(jsonPath("$.error.message").value("권한이 없습니다."));
+				.andExpect(jsonPath("$.error.message").value("권한이 없습니다."))
+				.andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE));
 	}
 
 	// --- STATELESS (sp-docs/security.md §1) ---
@@ -301,6 +347,117 @@ class SecurityConfigTest {
 				.andExpect(jsonPath("$.accountId").value(7))
 				.andExpect(jsonPath("$.role").value("ADMIN"))
 				.andExpect(jsonPath("$.nickname").doesNotExist());
+	}
+
+	// --- WWW-Authenticate (sp-docs/api-contract.md §8.5 의 「WWW-Authenticate」) ---
+
+	/**
+	 * 토큰 인증이 거부한 401 은 그 코드의 챌린지 하나를 싣는다 — sp-docs/plan/phase2-auth-member.md 의 AU-34 다.
+	 *
+	 * <p>헤더의 값 목록이 그 하나와 같은지 본다 — 헤더가 둘이 되거나 다른 속성(예: {@code error_description})이
+	 * 붙으면 빨개진다. {@code MockMvc} 는 본문을 쓴 뒤에 단 헤더도 받으므로, 진입점이 본문보다 먼저 싣는지는
+	 * {@code SecurityErrorResponderTest} 가 내장 서버로 본다.
+	 */
+	@Test
+	@DisplayName("토큰 없이 인증 경로는 401 A001 이고 WWW-Authenticate 가 Bearer realm=\"sp\" 하나다")
+	void 토큰_없는_401_은_A001_의_챌린지_하나를_싣는다() throws Exception {
+		this.mockMvc.perform(get("/api/v1/accounts/me"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A001"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, A001_챌린지));
+	}
+
+	/**
+	 * 필터가 거부한 토큰도 그 코드의 챌린지 하나다. 값은 예외의 종류가 아니라 코드를 따른다 — {@code b64token}
+	 * 문법 위반은 {@code A001} 이라 {@code error} 가 없다(프레임워크의 Bearer 진입점은 그 요청에
+	 * {@code error="invalid_token"} 을 낸다 — sp-docs/plan/phase1.md 의 D-55 가 쟀다).
+	 */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(거부되는_토큰.class)
+	@DisplayName("거부되는 토큰을 실은 인증 경로의 401 은 그 코드의 WWW-Authenticate 하나를 싣는다")
+	void 거부되는_토큰의_401_은_그_코드의_챌린지_하나를_싣는다(거부되는_토큰 token) throws Exception {
+		this.mockMvc.perform(get("/api/v1/accounts/me").header(HttpHeaders.AUTHORIZATION, authorizationOf(token)))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value(token.code))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, token.challenge));
+	}
+
+	/**
+	 * 로그인·재발급에 실린 Access Token 을 필터가 거부한 401 도 싣는다 — 요청의 경로로 가르지 않는다
+	 * (sp-docs/api-contract.md §2.1). 본문은 {@code {}} 다 — 필터를 지났다면 로그인은 {@code AU003}, 재발급은
+	 * {@code A001} 이므로 {@code A002} 는 필터가 거부했다는 것이다.
+	 */
+	@ParameterizedTest(name = "POST {0}")
+	@ValueSource(strings = {"/api/v1/auth/login", "/api/v1/auth/reissue"})
+	@DisplayName("디코더가 거부하는 토큰을 실은 로그인·재발급은 401 A002 이고 WWW-Authenticate 하나를 싣는다")
+	void 로그인_재발급에_실린_토큰을_필터가_거부한_401_도_챌린지를_싣는다(String path) throws Exception {
+		this.mockMvc.perform(post(path)
+						.header(HttpHeaders.AUTHORIZATION, authorizationOf(거부되는_토큰.JWT_아님))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{}"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A002"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, INVALID_TOKEN_챌린지));
+	}
+
+	/**
+	 * 서명은 맞고 {@code role} 이 열거 밖인 토큰은 필터를 지나 {@code @CurrentAccount} 의 인자 해석이 거부한다
+	 * (sp-docs/api-contract.md §8.5 의 블록인용) — 그 401 도 챌린지를 싣는다. 거부한 자리를 해석된 예외로 함께
+	 * 본다 — 필터가 거부했다면 디스패치가 없어 비어 있다.
+	 */
+	@Test
+	@DisplayName("role 이 열거 밖인 토큰을 인자 해석이 거부한 401 A002 도 WWW-Authenticate 하나를 싣는다")
+	void 인자_해석이_거부한_401_도_챌린지를_싣는다() throws Exception {
+		MvcResult result = this.mockMvc.perform(get("/api/v1/accounts/me")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + 서명한_토큰("7", "BOGUS")))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A002"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, INVALID_TOKEN_챌린지))
+				.andReturn();
+
+		assertThat(result.getResolvedException())
+				.as("인자 해석이 거부해야 한다 — 필터가 거부했다면 디스패치가 없어 비어 있다")
+				.isInstanceOf(BusinessException.class);
+	}
+
+	/**
+	 * 재발급이 본문의 Refresh Token 을 거부한 401 에는 싣지 않는다 — 정본이 받아들인 예외다
+	 * (sp-docs/api-contract.md §2.1·§8.5). 같은 코드의 {@code BusinessException} 이라 처리기가 코드로 실으면
+	 * 여기서 빨개진다. 경우는 sp-docs/plan/phase2-auth-member.md AU-34 검증표의 재발급 줄이 든 것과 만료다
+	 * ({@link 재발급_본문_거부}).
+	 */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(재발급_본문_거부.class)
+	@DisplayName("Authorization 없이 재발급이 본문을 거부한 401 은 WWW-Authenticate 를 싣지 않는다")
+	void 재발급이_본문을_거부한_401_은_챌린지를_싣지_않는다(재발급_본문_거부 경우) throws Exception {
+		this.mockMvc.perform(post("/api/v1/auth/reissue")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(재발급_본문(경우)))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value(경우.code))
+				.andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE));
+	}
+
+	/**
+	 * 로그인이 본문을 거부한 401 에도 싣지 않는다 — 정본이 받아들인 예외다 (sp-docs/api-contract.md §2.1·§8.5).
+	 * 401 이면 모두 싣는 구현이 여기서 빨개진다.
+	 */
+	@Test
+	@DisplayName("Authorization 없이 없는 이메일로 로그인한 401 AU003 은 WWW-Authenticate 를 싣지 않는다")
+	void 로그인이_본문을_거부한_401_은_챌린지를_싣지_않는다() throws Exception {
+		String email = "au34-nobody@example.com";
+		try {
+			this.mockMvc.perform(post("/api/v1/auth/login")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("{\"email\": \"" + email + "\", \"password\": \"Passw0rd!\"}"))
+					.andExpect(status().isUnauthorized())
+					.andExpect(jsonPath("$.error.code").value("AU003"))
+					.andExpect(header().doesNotExist(HttpHeaders.WWW_AUTHENTICATE));
+		} finally {
+			// 없는 이메일의 실패도 login_attempt 에 센다 (sp-docs/api-contract.md §2.1). 그 행을 남기지 않는다 —
+			// 테스트 클래스들이 H2 하나를 나눠 쓴다 (sp-docs/tech-stack.md §5.3)
+			this.jdbcTemplate.update("delete from login_attempt where email_key = ?", LoginAttempt.emailKeyOf(email));
+		}
 	}
 
 	// --- CORS (sp-docs/security.md §1.1) ---
@@ -376,9 +533,10 @@ class SecurityConfigTest {
 	}
 
 	/**
-	 * CORS 처리는 토큰 검사보다 앞이다 (sp-docs/security.md §1.1). 디코더가 거부하는 토큰을 실은 단순
-	 * 요청이 위와 같은 403 이다 — 토큰 검사가 앞이면 401 {@code A002} 가 된다. 유효한 토큰은 어느
-	 * 순서로든 토큰 검사를 지나므로 이 순서를 가리지 못한다.
+	 * CORS 처리는 토큰 검사보다 앞이다 (sp-docs/security.md §1.1). 디코더가 거부하는 토큰을 실어
+	 * preflight 없이 보낸 실제 요청(브라우저가 아닌 클라이언트의 꼴)이 위와 같은 403 이다 — 토큰 검사가
+	 * 앞이면 401 {@code A002} 가 된다. 유효한 토큰은 어느 순서로든 토큰 검사를 지나므로 이 순서를 가리지
+	 * 못한다.
 	 *
 	 * <p>핸들러와 요청 수 카운터에 닿지 않는다는 것은 여기서 단언하지 않는다 — 까닭은
 	 * sp-docs/plan/phase2-auth-member.md 의 AU-33 이 적는다.
@@ -426,20 +584,92 @@ class SecurityConfigTest {
 		};
 	}
 
-	/** 이 테스트가 싣는 토큰. 각 줄과 그 코드는 sp-docs/api-contract.md §8.5 의 표, 메시지는 §8.1 이다. */
+	/**
+	 * 서명은 맞고 {@code sub}·{@code role} 을 주어진 문자열 그대로 실은 토큰이다 — claim 계약(sp-docs/api-contract.md
+	 * §6) 밖의 값을 싣는 데 쓴다. 그 밖의 claim 은 발급 경로({@code JwtTokenProvider#issue})와 같게 두고 서명은
+	 * 애플리케이션의 키로 한다 — 그래야 서명 검증을 지나 그 claim 을 해석하는 자리에 닿는다. 유효 시간은 픽스처
+	 * 산수이고 정책값이 아니다.
+	 */
+	private String 서명한_토큰(String subject, String role) {
+		Instant issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+		JwtClaimsSet claims = JwtClaimsSet.builder()
+				.subject(subject)
+				.claim(JwtTokenProvider.CLAIM_ROLE, role)
+				.issuer(JwtTokenProvider.ISSUER)
+				.issuedAt(issuedAt)
+				.expiresAt(issuedAt.plus(Duration.ofMinutes(30)))
+				.build();
+		JwsHeader jwsHeader = JwsHeader.with(SignatureAlgorithm.RS256).build();
+		return this.jwtEncoder.encode(JwtEncoderParameters.from(jwsHeader, claims)).getTokenValue();
+	}
+
+	/** 그 경우의 재발급 본문. {@code refreshToken} 이 없는 경우는 빈 객체다. */
+	private String 재발급_본문(재발급_본문_거부 경우) {
+		String refreshToken = switch (경우) {
+			case REFRESH_TOKEN_없음 -> null;
+			case JWT_아님 -> "notajwt";
+			// 한 시간 전에 만료됐다 — 위 authorizationOf 의 만료와 같은 픽스처 산수다. Access·Refresh 는 claim 집합이
+			// 같다 (sp-docs/api-contract.md §6)
+			case 만료 -> TestTokens.signed(this.jwtEncoder, 7L, Role.USER,
+					Instant.now().minus(Duration.ofHours(2)), Duration.ofHours(1));
+			case SUB_가_숫자가_아님 -> 서명한_토큰("not-a-number", Role.USER.name());
+			case 세션_없음 -> {
+				assertThat(this.refreshTokenRepository.findByAccountId(세션_없는_계정))
+						.as("전제: 그 계정의 세션이 없다")
+						.isEmpty();
+				yield this.jwtTokenProvider.issue(세션_없는_계정, Role.USER).refreshToken();
+			}
+		};
+		return refreshToken == null ? "{}" : "{\"refreshToken\": \"" + refreshToken + "\"}";
+	}
+
+	/**
+	 * 이 테스트가 싣는 토큰. 각 줄과 그 코드는 sp-docs/api-contract.md §8.5 의 표, 메시지는 §8.1, 챌린지는 §8.5 의
+	 * 「{@code WWW-Authenticate}」 표다.
+	 */
 	enum 거부되는_토큰 {
 
-		문법_위반("A001", "인증이 필요합니다."),
-		JWT_아님("A002", "유효하지 않은 토큰입니다."),
-		서명_불일치("A002", "유효하지 않은 토큰입니다."),
-		만료("A003", "만료된 토큰입니다.");
+		문법_위반("A001", "인증이 필요합니다.", A001_챌린지),
+		JWT_아님("A002", "유효하지 않은 토큰입니다.", INVALID_TOKEN_챌린지),
+		서명_불일치("A002", "유효하지 않은 토큰입니다.", INVALID_TOKEN_챌린지),
+		만료("A003", "만료된 토큰입니다.", INVALID_TOKEN_챌린지);
 
 		private final String code;
 		private final String message;
+		private final String challenge;
 
-		거부되는_토큰(String code, String message) {
+		거부되는_토큰(String code, String message, String challenge) {
 			this.code = code;
 			this.message = message;
+			this.challenge = challenge;
+		}
+
+	}
+
+	/**
+	 * 재발급이 본문의 Refresh Token 을 거부한 경우 — sp-docs/plan/phase2-auth-member.md AU-34 검증표의 재발급 줄이 든
+	 * 것과, 그 줄에 없는 만료({@code A003})다. 코드는 sp-docs/api-contract.md §2.1·§8.5 다. 만료는 JWT 가 아닌 것과 같은
+	 * 자리(디코딩)에서 거부하지만 코드가 달라 둔다 — 처리기가 하위형이 아니라 그 코드로 싣는 구현이 여기서 빨개진다
+	 * (AU-34 의 리뷰 1라운드). 탈퇴·저장값 불일치는 세션 없음과 같은 메서드({@code AuthService#invalidToken})가 만든
+	 * 예외로 거부해 따로 두지 않는다.
+	 */
+	enum 재발급_본문_거부 {
+
+		/** {@code AuthService#reissue} 의 첫 검사 — 본문에 토큰이 없다. */
+		REFRESH_TOKEN_없음("A001"),
+		/** {@code JwtTokenProvider#verifiedAccountId} 의 디코딩이 거부한다. */
+		JWT_아님("A002"),
+		/** 같은 디코딩이 만료로 거부한다 — 서명은 맞다. */
+		만료("A003"),
+		/** 같은 메서드의 {@code sub} 해석이 거부한다 — 서명은 맞다. */
+		SUB_가_숫자가_아님("A002"),
+		/** {@code AuthService#reissue} 의 세션 조회가 거부한다 — 서명은 맞다. */
+		세션_없음("A002");
+
+		private final String code;
+
+		재발급_본문_거부(String code) {
+			this.code = code;
 		}
 
 	}
