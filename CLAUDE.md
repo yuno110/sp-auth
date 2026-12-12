@@ -8,14 +8,16 @@
 
 ## 정본 문서
 
-정본은 **문서 저장소** `yuno110/sp-docs`에 있다. 이 저장소에는 정본을 두지 않는다.
+**(문서 저장소를 따로 두는 배치)** 정본은 **문서 저장소** `yuno110/sp-docs`에 있다. 이 저장소에는 정본을 두지 않는다. 문서 저장소는 이 저장소의 **주 체크아웃**과 나란한 폴더 `sp-docs`에 있다. 워크트리(`../wt/…` 등)에서 일하면 `../sp-docs`는 없는 자리다 — 주 체크아웃의 부모에서 찾는다.
 
 ```bash
-# 없으면 클론한다
-git clone https://github.com/yuno110/sp-docs.git ../sp-docs
+# (문서 저장소를 따로 두는 배치) 주 체크아웃 = git worktree list 의 첫 줄. 워크트리 안에서도 같은 값이 나온다
+MAIN=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+DOCS="$(dirname "$MAIN")/sp-docs"
+ls "$DOCS/README.md"   # 없으면 멈추고 사용자에게 알린다. 클론하는 명령은 README.md 의 「문서」 절에 있다
 ```
 
-진입점은 `sp-docs/README.md`이며, **"작업별 읽을 문서" 표에서 필요한 문서만 고른다. 전부 읽지 않는다.**
+이 파일의 `sp-docs/…` 는 `$DOCS/…` 다. 진입점은 `sp-docs/README.md`이며, **"작업별 읽을 문서" 표에서 필요한 문서만 고른다. 전부 읽지 않는다.**
 
 - 값(엔드포인트, 컬럼, 에러 코드, 버전)은 `api-contract.md`·`domain-model.md`·`tech-stack.md`에서만 가져온다
 - 결정의 이유가 궁금하면 `adr/`를 본다. 구현 중에는 대개 필요 없다
@@ -44,7 +46,7 @@ git clone https://github.com/yuno110/sp-docs.git ../sp-docs
 - **실패하는 테스트를 `@Disabled`로 넘기거나 단언을 약화하지 않는다**
 - 완료 기준을 전부 충족하지 못했으면 `done`이 아니다. `blocked`로 두고 사유를 구체적으로 적는다
 - 산출물 목록을 기준으로 작업하되, 항목을 끝내는 데 필요하면 목록 밖 파일도 고칠 수 있다. **무엇을 왜 고쳤는지 보고에 적는다**
-- 금지 사항 전체는 `sp-docs/process/dev-workflow.md` §3에 있다
+- 금지 사항 전체는 `sp-docs/process/dev-workflow.md` §4에 있다
 
 ## 경로와 충돌
 
@@ -102,6 +104,6 @@ git clone https://github.com/yuno110/sp-docs.git ../sp-docs
 
 ## 상태 갱신
 
-작업을 끝내면 `docs/checklist.md`의 해당 줄을 `[x]`와 `done`으로 바꾼다. **작업 항목 하나가 커밋 하나**이므로 체크리스트 갱신을 같은 커밋에 넣는다.
+완료 처리(체크리스트의 `[x]`·`done` 과 커밋을 한 커밋으로)는 리뷰 `APPROVED` 뒤에 오케스트레이터가 한다. 커밋 해시는 적지 않는다. **작업 항목 하나가 커밋 하나**이므로 체크리스트 갱신이 같은 커밋에 들어간다.
 
 `AU-xx` 상태의 원본은 이 저장소의 `docs/checklist.md` 하나뿐이다. 다른 곳에 상태를 적지 않는다.

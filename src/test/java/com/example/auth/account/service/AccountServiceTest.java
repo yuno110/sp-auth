@@ -702,7 +702,7 @@ class AccountServiceTest {
 	 * 준비가 바깥 트랜잭션 매니저를 쓰는 덕에 커밋 집계에 섞이지도 않는다.
 	 *
 	 * <p><b>"한 로컬 트랜잭션"은 행위 관측만으로 확정되지 않는다</b>
-	 * (sp-docs/process/review-policy.md §4.1). 규칙 4 가 금지하는 "한쪽만 반영됨"을 만드는
+	 * (sp-docs/review-cases.md §2.1). 규칙 4 가 금지하는 "한쪽만 반영됨"을 만드는
 	 * 변이가 셋이고, <b>서로 다른 테스트에 잡힌다.</b>
 	 *
 	 * <table border="1">
@@ -720,7 +720,7 @@ class AccountServiceTest {
 	 * 재지 않았다 — AU-22 가 돌린 C 는 변경과 지우기를 두 트랜잭션으로 나눈 모양이고 커밋 2회로 잡혔다, 2026-11-18)</td></tr>
 	 * </table>
 	 *
-	 * <p><b>C 를 행위 단언으로 잡을 수는 없다</b>(§4.1). 정상 경로는 두 효과가 여전히 둘 다
+	 * <p><b>C 를 행위 단언으로 잡을 수는 없다</b>(sp-docs/review-cases.md §2.1). 정상 경로는 두 효과가 여전히 둘 다
 	 * 일어나므로 통과하고, 실패를 주입해도 <b>"한 트랜잭션"과 "첫 트랜잭션이 롤백된 두
 	 * 트랜잭션"이 관측상 구별되지 않는다.</b> 그래서 커밋 횟수를 직접 센다.
 	 *
@@ -873,7 +873,7 @@ class AccountServiceTest {
 	 * {@code AccountService} 를 여기서 다시 주입받는다.
 	 *
 	 * <p><b>롤백 테스트만 복제하면 변이 C 가 통째로 통과한다</b>
-	 * (sp-docs/process/review-policy.md §4.1). 그래서 경계 관측을 함께 둔다. 탈퇴에서는 C 의
+	 * (sp-docs/review-cases.md §2.1). 그래서 경계 관측을 함께 둔다. 탈퇴에서는 C 의
 	 * 손상이 비밀번호 변경보다 크다 — <b>{@code deleted = true} 가 커밋되고 토큰이 살아남으면
 	 * 탈퇴한 계정이 14일간 토큰을 갱신한다.</b>
 	 *
@@ -892,7 +892,7 @@ class AccountServiceTest {
 	 * 재지 않았다 — AU-22 가 돌린 C 는 탈퇴와 지우기를 두 트랜잭션으로 나눈 모양이고 커밋 2회로 잡혔다, 2026-11-18)</td></tr>
 	 * </table>
 	 *
-	 * <p><b>이 셋이 잡힌다는 것은 아무것도 증명하지 않는다</b>(§4.1). 변이 테스트는 반증
+	 * <p><b>이 셋이 잡힌다는 것은 아무것도 증명하지 않는다</b>(sp-docs/process/review-policy.md §4.1). 변이 테스트는 반증
 	 * 도구다 — 잡히지 않은 변이가 발견이다.
 	 */
 	@Nested
@@ -925,7 +925,7 @@ class AccountServiceTest {
 
 		/**
 		 * 완료 기준 <b>"두 연산이 한 로컬 트랜잭션이다"</b>를 경계로 관측한다
-		 * (sp-docs/process/review-policy.md §4.1). <b>행위 단언으로 대체할 수 없다</b> —
+		 * (sp-docs/review-cases.md §2). <b>행위 단언으로 대체할 수 없다</b> —
 		 * 변이 C 는 두 효과가 여전히 둘 다 일어나므로 정상 경로를 통과하고, 실패를 주입해도
 		 * "한 트랜잭션"과 "첫 트랜잭션이 롤백된 두 트랜잭션"이 관측상 구별되지 않는다.
 		 *
@@ -1157,7 +1157,7 @@ class AccountServiceTest {
 
 		/**
 		 * 완료 기준 「트랜잭션 경계를 관측한다 — 한 번의 확인에 커밋이 한 번이다」. 사용 처리·탈퇴 검사·인증 시각이 서로
-		 * 다른 트랜잭션으로 갈라지면(변이 C) 행위 단언으로는 가르지 못한다 (sp-docs/process/review-policy.md §4.1).
+		 * 다른 트랜잭션으로 갈라지면(변이 C) 행위 단언으로는 가르지 못한다 (sp-docs/review-cases.md §2).
 		 */
 		@Test
 		@DisplayName("한 번의 확인에 물리 트랜잭션이 정확히 하나 커밋된다")
@@ -1356,7 +1356,7 @@ class AccountServiceTest {
 		/**
 		 * 완료 기준의 경계 관측 — 한 번의 확인에 커밋이 한 번이다 (sp-docs/plan/phase2-auth-member.md AU-17). 단계들이 서로
 		 * 다른 트랜잭션으로 갈라져도(변이 C) 정상 경로의 효과는 그대로 다 일어나 그 경로의 행위 단언이 통과한다(AU-17 실측) —
-		 * 경계는 커밋을 세어서 본다 (sp-docs/process/review-policy.md §4.1).
+		 * 경계는 커밋을 세어서 본다 (sp-docs/review-cases.md §2).
 		 */
 		@Test
 		@DisplayName("한 번의 재설정 확인에 물리 트랜잭션이 정확히 하나 커밋된다")
