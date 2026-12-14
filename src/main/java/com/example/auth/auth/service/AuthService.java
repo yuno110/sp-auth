@@ -221,6 +221,12 @@ public class AuthService {
 	 * 만료는 그 값이 지금 토큰일 때 <b>그 행의 {@code expires_at}</b> 이 정한다 — 판정 시각이 그 값과 같거나 뒤면 {@code A003}
 	 * 이다. 직전 토큰은 아래 유예가 판정한다.
 	 *
+	 * <p><b>ASCII 밖 글자가 든 값은 어느 행에도 없다 — 행을 찾지 않고 {@code A002} 다</b> (sp-docs/requirements/member.md §6.0).
+	 * 두 토큰 열은 ascii 라 코드 포인트가 U+0080 이상인 글자를 담지 못하고, MySQL 은 그런 값과 그 열의 비교를 거부한다
+	 * (sp-docs/domain-model.md §2.2) — 그 값으로 행을 찾으면 응답이 500 이 된다. 그래서 빈 값의 {@code A001} 뒤, 행을 찾기 전에
+	 * 제시값의 글자를 본다({@link #containsNonAscii}). 값의 꼴을 보는 검사가 아니다 — 서명·{@code exp}·base64url 의 글자를 보지
+	 * 않고, ASCII 만의 값은 글자가 무엇이든 위대로 행을 찾는다.
+	 *
 	 * <p><b>조회와 {@code account.deleted} 확인이 같은 트랜잭션이고, 회전은 조건부 UPDATE 다.</b>
 	 * 그러지 않으면 탈퇴와 겹칠 때 삭제한 행이 되살아나 탈퇴 계정이 14일간 갱신할 수 있다
 	 * (정본 §6 의 R1/D1/R2). <b>{@code RefreshToken.renew()} 를 쓰지 않는다</b> — 그것은 AU-06 이
@@ -248,6 +254,12 @@ public class AuthService {
 			throw new BusinessException(ErrorCode.UNAUTHORIZED);
 		}
 		String presented = request.refreshToken();
+
+		// ASCII 밖 글자가 든 값은 어느 행에도 없다 — DB 에 묻지 않고 A002 다 (§6.0). 물으면 MySQL 이 ascii 열과의 비교를 거부한다.
+		// 빈 값의 A001 이 이 앞이다
+		if (containsNonAscii(presented)) {
+			throw invalidToken();
+		}
 
 		// --- 아래가 한 트랜잭션이다 (sp-docs/requirements/member.md §6) ---
 
@@ -337,6 +349,10 @@ public class AuthService {
 	 * 저장된 JWT 꼴의 값도 서명을 보지 않고, 만료된 토큰(행의 {@code expires_at} 이나 JWT 의 {@code exp} 가 지났다)도 문자열이
 	 * 맞으면 지운다.
 	 *
+	 * <p><b>ASCII 밖 글자가 든 값은 맞는 행이 없다 — 대조하지 않고 아무것도 하지 않는다</b> (sp-docs/requirements/member.md §6.4).
+	 * 까닭은 {@link #reissue} 의 같은 문단이다 — 그 값을 DELETE 의 조건에 실으면 MySQL 이 그 비교를 거부한다. 누락·빈 값은 그
+	 * 앞에서 컨트롤러의 검증이 400 {@code C001} 로 끊는다({@link LogoutRequest}).
+	 *
 	 * <p>Access Token 은 서버에 상태가 없어 즉시 무효화되지 않는다. 최대 노출은 그 만료까지다
 	 * (sp-docs/api-contract.md §6, sp-docs/security.md §5.3).
 	 *
@@ -345,7 +361,26 @@ public class AuthService {
 	 */
 	@Transactional
 	public void logout(Long accountId, LogoutRequest request) {
-		this.refreshTokenRepository.deleteSession(accountId, request.refreshToken());
+		String presented = request.refreshToken();
+		if (containsNonAscii(presented)) {
+			return;
+		}
+		this.refreshTokenRepository.deleteSession(accountId, presented);
+	}
+
+	/**
+	 * 제시값에 ASCII 밖 글자 — 코드 포인트가 U+0080 이상인 글자 — 가 하나라도 있는가 (sp-docs/requirements/member.md §6.0·§6.4).
+	 * 있으면 그 값은 두 토큰 열(ascii, sp-docs/domain-model.md §2.2)의 어느 행에도 없으므로 재발급과 로그아웃이 DB 에 보내기 전에
+	 * 거른다.
+	 *
+	 * <p><b>받은 문자열 그대로를 본다</b> — 요청 본문을 풀어 낸 문자열의 글자를 모두 본다. 다듬거나 정규화(예: NFKC)하거나 그 글자를
+	 * 지우거나 바꾸지 않는다 — 전각 글자처럼 호환 정규화가 ASCII 로 바꾸는 글자가 든 값이 다른 값(예: 지금 토큰)으로 읽힌다.
+	 * <b>값의 꼴을 보지 않는다</b> — ASCII 의 어느 글자도 거르지 않는다.
+	 *
+	 * @param presented 빈 값이 아니다 — 재발급은 {@code A001} 로, 로그아웃은 컨트롤러의 검증으로 먼저 거른다
+	 */
+	private static boolean containsNonAscii(String presented) {
+		return presented.codePoints().anyMatch(codePoint -> codePoint >= 0x80);
 	}
 
 	/**

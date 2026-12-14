@@ -24,6 +24,10 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 	 * <p><b>DB 의 비교로 찾은 행이다 — 호출자가 바이트로 같은지 다시 본다.</b> 끝 공백은 이진 콜레이션도 가리지 않을 것이다
 	 * (sp-docs/domain-model.md §2.2).
 	 *
+	 * <p><b>ASCII 밖 글자(코드 포인트가 U+0080 이상)가 든 값을 넘기지 않는다.</b> 두 열은 ascii 라 그 값의 행은 없고, MySQL 은 그런
+	 * 값과 이 열의 비교를 거부한다(ERROR 1267, sp-docs/domain-model.md §2.2) — 넘기면 조회가 예외로 끝난다. 호출자가 먼저 거른다
+	 * (sp-docs/requirements/member.md §6.0).
+	 *
 	 * <p><b>판정이 아니어서 잠그지 않는다.</b> 이 토큰이 지금 세션인가는 회전({@link #rotate})과 유예의 잠금 읽기
 	 * ({@link #findLatestForUpdate})가 최신 커밋 값으로 정한다.
 	 *
@@ -96,6 +100,10 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 	 * <p>그 계정의 행을, 제시된 토큰이 저장된 {@code token} 이나 {@code previous_token} 과 같을
 	 * 때만 지운다. 대조한 뒤 따로 지우면 그 사이 커밋된 로그인의 행(새 세션)을 지울 수 있다 —
 	 * 회전이 조건부 UPDATE 인 것과 같은 이유다. {@code previous_token} 일치에는 시간 제한이 없다.
+	 *
+	 * <p><b>ASCII 밖 글자(코드 포인트가 U+0080 이상)가 든 값을 넘기지 않는다.</b> 두 토큰 열은 ascii 라 그 값과 맞는 행은 없고,
+	 * MySQL 은 그런 값과 그 열의 비교를 거부한다(ERROR 1267, sp-docs/domain-model.md §2.2). 호출자가 먼저 거른다
+	 * (sp-docs/requirements/member.md §6.4).
 	 *
 	 * @param accountId 검증된 Access Token 의 {@code sub}
 	 * @param refreshToken 본문의 토큰. 값의 꼴은 보지 않는다 — 문자열 대조가 판정이다
