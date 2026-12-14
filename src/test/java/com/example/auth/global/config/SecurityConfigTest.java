@@ -12,10 +12,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.example.auth.account.entity.Account;
 import com.example.auth.account.entity.Role;
 import com.example.auth.account.repository.AccountRepository;
 import com.example.auth.account.support.AccountReader;
 import com.example.auth.auth.entity.LoginAttempt;
+import com.example.auth.auth.entity.RefreshToken;
 import com.example.auth.auth.repository.RefreshTokenRepository;
 import com.example.auth.global.error.BusinessException;
 import com.example.auth.global.security.JwtTokenProvider;
@@ -25,9 +27,11 @@ import com.example.auth.support.TestTokens;
 import com.example.securityprobe.CurrentAccountProbeController;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -68,7 +72,8 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * sp-docs/plan/phase1.md §4 AU-04 의 "검증" 표 중 인가 쪽을 테스트로 옮긴 것이다. 이메일 인증·
  * 비밀번호 재설정·계정 목록의 경로, 무인증 경로에 실린 거부되는 토큰, CORS 의 노출 헤더는
  * sp-docs/plan/phase2-auth-member.md 의 AU-13 이, CORS 처리가 거부한 요청의 응답은 같은 계획의
- * AU-33 이, 401 의 {@code WWW-Authenticate} 는 같은 계획의 AU-34 가 더했다.
+ * AU-33 이, 401 의 {@code WWW-Authenticate} 는 같은 계획의 AU-34 가, Refresh Token 을 {@code Authorization: Bearer}
+ * 에 실은 요청의 응답은 같은 계획의 AU-35 가 더했다.
  *
  * <p>업무 경로의 정본은 sp-docs/api-contract.md §2, 인프라 경로는 sp-docs/security.md §5.1.1 이다.
  *
@@ -93,8 +98,8 @@ class SecurityConfigTest {
 	/** 같은 표 — {@code A002}·{@code A003} 의 챌린지. */
 	private static final String INVALID_TOKEN_챌린지 = "Bearer realm=\"sp\", error=\"invalid_token\"";
 
-	/** 재발급의 세션 없음이 싣는 토큰의 계정. 이 테스트는 계정을 만들지 않는다 — 세션이 없다는 것은 전제로 단언한다. */
-	private static final long 세션_없는_계정 = 3_434L;
+	/** 재발급 본문의 만료가 심는 계정. 그 테스트가 끝나면 {@link #만료된_세션을_지운다} 가 지운다. */
+	private static final String 만료된_세션의_이메일 = "au35-expired-session@example.com";
 
 	@DynamicPropertySource
 	static void jwtPrivateKey(DynamicPropertyRegistry registry) {
@@ -120,13 +125,29 @@ class SecurityConfigTest {
 	@Autowired
 	private ApplicationContext applicationContext;
 
-	/** 재발급의 세션 없음에서 전제를 본다. */
+	/** 재발급 본문의 만료가 세션을 심고 지운다. */
 	@Autowired
 	private RefreshTokenRepository refreshTokenRepository;
 
-	/** 로그인 실패가 커밋한 {@code login_attempt} 행을 지운다. */
+	/** 재발급 본문의 만료가 계정을 심고 지운다. */
+	@Autowired
+	private AccountRepository accountRepository;
+
+	/** 로그인 실패가 커밋한 {@code login_attempt} 행을 지우고, 재발급 본문이 어느 행에도 없는 값인지 본다. */
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	/**
+	 * 재발급 본문의 만료가 심은 세션과 계정을 지운다 — 테스트 클래스들이 H2 하나를 나눠 쓴다 (sp-docs/tech-stack.md §5.3).
+	 * 다른 테스트에서는 지울 것이 없다.
+	 */
+	@AfterEach
+	void 만료된_세션을_지운다() {
+		this.accountRepository.findByEmail(만료된_세션의_이메일).ifPresent(account -> {
+			this.refreshTokenRepository.findByAccountId(account.getId()).ifPresent(this.refreshTokenRepository::delete);
+			this.accountRepository.delete(account);
+		});
+	}
 
 	// --- 업무 경로 (sp-docs/api-contract.md §2) ---
 
@@ -420,6 +441,45 @@ class SecurityConfigTest {
 				.isInstanceOf(BusinessException.class);
 	}
 
+	// --- Refresh Token 을 Authorization: Bearer 에 (sp-docs/api-contract.md §2.1·§8.5, AU-35) ---
+
+	/**
+	 * Refresh Token 은 JWT 가 아니다 — Bearer 에 실으면 §8.5 표의 「JWT 가 아님」 행으로 401 {@code A002} 이고, 그 챌린지 하나를
+	 * 싣는다. 값은 발급 경로가 만든 Refresh Token 이다 (sp-docs/conventions.md §9.2). 앞에서는 그 토큰이 Access Token 으로
+	 * 통했다 (sp-docs/security.md §5.3 의 블록인용).
+	 */
+	@Test
+	@DisplayName("Refresh Token 을 Bearer 에 실은 인증 경로는 401 A002 이고 WWW-Authenticate 가 Bearer realm=\"sp\", error=\"invalid_token\" 하나다")
+	void Refresh_Token_을_Bearer_에_실은_인증_경로() throws Exception {
+		String refreshToken = this.jwtTokenProvider.issue(7L, Role.USER).refreshToken();
+
+		this.mockMvc.perform(get("/api/v1/accounts/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + refreshToken))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A002"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, INVALID_TOKEN_챌린지));
+	}
+
+	/**
+	 * 무인증 경로에서도 같다 — 실린 토큰은 무인증 경로에서도 검증되고, 거부되면 핸들러에 닿기 전에 401 이다
+	 * (sp-docs/api-contract.md §8.5 의 「무인증 경로에 실린 토큰」). 요청은 토큰 말고는 그대로 통하는 꼴로 보낸다. 핸들러를
+	 * 고르지 않았다는 것을 함께 본다 — 디스패치가 없었다.
+	 */
+	@Test
+	@DisplayName("Refresh Token 을 Bearer 에 실은 무인증 경로도 401 A002 이고 같은 헤더 하나이며 핸들러를 고르지 않는다")
+	void Refresh_Token_을_Bearer_에_실은_무인증_경로() throws Exception {
+		String refreshToken = this.jwtTokenProvider.issue(7L, Role.USER).refreshToken();
+
+		MvcResult result = this.mockMvc.perform(get("/api/v1/accounts/check-email")
+						.param("email", "au35-someone@example.com")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + refreshToken))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A002"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, INVALID_TOKEN_챌린지))
+				.andReturn();
+
+		assertThat(result.getHandler()).as("필터가 끊었다 — 핸들러를 고르지 않았다").isNull();
+	}
+
 	/**
 	 * 재발급이 본문의 Refresh Token 을 거부한 401 에는 싣지 않는다 — 정본이 받아들인 예외다
 	 * (sp-docs/api-contract.md §2.1·§8.5). 같은 코드의 {@code BusinessException} 이라 처리기가 코드로 실으면
@@ -607,20 +667,38 @@ class SecurityConfigTest {
 	private String 재발급_본문(재발급_본문_거부 경우) {
 		String refreshToken = switch (경우) {
 			case REFRESH_TOKEN_없음 -> null;
-			case JWT_아님 -> "notajwt";
-			// 한 시간 전에 만료됐다 — 위 authorizationOf 의 만료와 같은 픽스처 산수다. Access·Refresh 는 claim 집합이
-			// 같다 (sp-docs/api-contract.md §6)
-			case 만료 -> TestTokens.signed(this.jwtEncoder, 7L, Role.USER,
-					Instant.now().minus(Duration.ofHours(2)), Duration.ofHours(1));
-			case SUB_가_숫자가_아님 -> 서명한_토큰("not-a-number", Role.USER.name());
-			case 세션_없음 -> {
-				assertThat(this.refreshTokenRepository.findByAccountId(세션_없는_계정))
-						.as("전제: 그 계정의 세션이 없다")
-						.isEmpty();
-				yield this.jwtTokenProvider.issue(세션_없는_계정, Role.USER).refreshToken();
-			}
+			case 행에_없는_문자열 -> "notajwt";
+			case 만료 -> 만료된_세션을_심는다();
+			case 행에_없는_JWT -> 서명한_토큰("not-a-number", Role.USER.name());
+			case 행에_없는_난수 -> this.jwtTokenProvider.issue(7L, Role.USER).refreshToken();
 		};
+		if (경우 != 재발급_본문_거부.REFRESH_TOKEN_없음 && 경우 != 재발급_본문_거부.만료) {
+			assertThat(this.jdbcTemplate.queryForObject(
+					"select count(*) from refresh_token where token = ? or previous_token = ?",
+					Integer.class, refreshToken, refreshToken))
+					.as("전제: 어느 행의 token·previous_token 과도 다른 값이다")
+					.isZero();
+		}
 		return refreshToken == null ? "{}" : "{\"refreshToken\": \"" + refreshToken + "\"}";
+	}
+
+	/**
+	 * 만료된 세션을 심고 그 Refresh Token 을 돌려준다 — 그 행의 {@code expires_at} 이 한 시간 전이라 판정 시각(앱 시계 — 이
+	 * 테스트에서는 시스템 시계다)이 그 뒤다 (sp-docs/requirements/member.md §6.0). 만료 폭은 픽스처 산수다. 토큰은 발급 경로로
+	 * 만든다. 계정과 행은 {@link #만료된_세션을_지운다} 가 지운다.
+	 */
+	private String 만료된_세션을_심는다() {
+		Account account = this.accountRepository.saveAndFlush(Account.builder()
+				.email(만료된_세션의_이메일)
+				.password("test-not-a-hash-encoded-password")
+				.build());
+		String refreshToken = this.jwtTokenProvider.issue(account.getId(), Role.USER).refreshToken();
+		this.refreshTokenRepository.saveAndFlush(RefreshToken.builder()
+				.accountId(account.getId())
+				.token(refreshToken)
+				.expiresAt(LocalDateTime.now().minusHours(1))
+				.build());
+		return refreshToken;
 	}
 
 	/**
@@ -648,23 +726,27 @@ class SecurityConfigTest {
 
 	/**
 	 * 재발급이 본문의 Refresh Token 을 거부한 경우 — sp-docs/plan/phase2-auth-member.md AU-34 검증표의 재발급 줄이 든
-	 * 것과, 그 줄에 없는 만료({@code A003})다. 코드는 sp-docs/api-contract.md §2.1·§8.5 다. 만료는 JWT 가 아닌 것과 같은
-	 * 자리(디코딩)에서 거부하지만 코드가 달라 둔다 — 처리기가 하위형이 아니라 그 코드로 싣는 구현이 여기서 빨개진다
-	 * (AU-34 의 리뷰 1라운드). 탈퇴·저장값 불일치는 세션 없음과 같은 메서드({@code AuthService#invalidToken})가 만든
+	 * 것과, 그 줄에 없는 만료({@code A003})다. 코드는 sp-docs/api-contract.md §2.1·§8.5 다.
+	 *
+	 * <p>재발급은 값의 꼴을 보지 않고 저장된 행과 대조한다 (sp-docs/requirements/member.md §6.0). 그래서 꼴이 다른 세 값 — JWT 가
+	 * 아닌 문자열, 지금 키로 서명했지만 {@code sub} 가 숫자가 아닌 JWT, 발급 경로가 만든 꼴의 난수 — 이 모두 어느 행과도 맞지 않는
+	 * 값으로 같은 {@code A002} 를 받는다. AU-35 앞에서는 셋을 디코딩·{@code sub} 해석·세션 조회가 따로 거부했다. 만료는 그
+	 * 행의 {@code expires_at} 이 정하고 코드가 달라 둔다 — 처리기가 하위형이 아니라 그 코드로 싣는 구현이 여기서 빨개진다
+	 * (AU-34 의 리뷰 1라운드). 탈퇴·저장값 불일치는 어느 행에도 없는 값과 같은 메서드({@code AuthService#invalidToken})가 만든
 	 * 예외로 거부해 따로 두지 않는다.
 	 */
 	enum 재발급_본문_거부 {
 
 		/** {@code AuthService#reissue} 의 첫 검사 — 본문에 토큰이 없다. */
 		REFRESH_TOKEN_없음("A001"),
-		/** {@code JwtTokenProvider#verifiedAccountId} 의 디코딩이 거부한다. */
-		JWT_아님("A002"),
-		/** 같은 디코딩이 만료로 거부한다 — 서명은 맞다. */
+		/** 어느 행에도 없는 값 — JWT 가 아닌 문자열이다. */
+		행에_없는_문자열("A002"),
+		/** 저장된 행의 지금 토큰이고, 판정 시각이 그 행의 {@code expires_at} 보다 뒤다. */
 		만료("A003"),
-		/** 같은 메서드의 {@code sub} 해석이 거부한다 — 서명은 맞다. */
-		SUB_가_숫자가_아님("A002"),
-		/** {@code AuthService#reissue} 의 세션 조회가 거부한다 — 서명은 맞다. */
-		세션_없음("A002");
+		/** 어느 행에도 없는 값 — 지금 키로 서명했고 {@code sub} 가 숫자가 아닌 JWT 다. */
+		행에_없는_JWT("A002"),
+		/** 어느 행에도 없는 값 — 발급 경로가 만든 꼴의 난수다. */
+		행에_없는_난수("A002");
 
 		private final String code;
 

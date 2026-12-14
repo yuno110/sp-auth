@@ -35,8 +35,9 @@ import org.springframework.stereotype.Component;
  *
  * <p><b>{@code A002}·{@code A003} 의 구분은 AU-07 이 넣었다.</b> AU-04 는 필터 단계의 모든
  * 인증 실패를 {@code A001} 로 냈고, 둘을 가르는 것은 토큰을 다루는 항목에 배정되어 있다
- * (sp-docs/plan/phase1.md §2.5, §4 AU-07). 판정은 {@link JwtTokenProvider#failureCode} 하나이며
- * 재발급 경로(본문의 Refresh Token)와 같은 것을 쓴다 — <b>문자열 매칭으로 추측하지 않는다.</b>
+ * (sp-docs/plan/phase1.md §2.5, §4 AU-07). 판정은 {@link JwtTokenProvider#failureCode} 다 —
+ * <b>문자열 매칭으로 추측하지 않는다.</b> 재발급은 이 판정을 쓰지 않는다 — 본문의 Refresh Token 은 JWT 가 아니고 재발급이
+ * 저장된 행과 대조한다 (sp-docs/requirements/member.md §6.0).
  */
 @Component
 @RequiredArgsConstructor
@@ -49,7 +50,8 @@ public class SecurityErrorResponder implements AuthenticationEntryPoint, AccessD
 	 * 가른다</b> (sp-docs/api-contract.md §8.1, sp-docs/plan/phase1.md §4 AU-07).
 	 *
 	 * <p>Access Token 은 헤더로 오므로 필터 체인이 검증하고 실패가 여기로 온다. 본문으로 오는
-	 * Refresh Token 은 {@code AuthService} 가 같은 판정으로 처리한다.
+	 * Refresh Token 은 {@code AuthService} 가 저장된 행과 대조해 판정한다. 헤더에 실린 Refresh Token 은 JWT 가 아니어서
+	 * 디코더가 거부하고 여기서 {@code A002} 다 (sp-docs/api-contract.md §2.1·§8.5).
 	 *
 	 * <p><b>그 코드의 챌린지를 {@code WWW-Authenticate} 로 싣는다</b> ({@link ErrorCode#challenge()},
 	 * sp-docs/api-contract.md §8.5). 요청의 경로로 가르지 않는다 — 로그인·재발급에 실린 Access Token 을 거부한

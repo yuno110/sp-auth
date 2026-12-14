@@ -3,6 +3,11 @@ package com.example.auth.auth.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.willReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import com.example.auth.account.entity.Account;
 import com.example.auth.account.entity.Role;
@@ -21,17 +26,24 @@ import com.example.auth.global.security.JwtTokenProvider;
 import com.example.auth.support.MutableClock;
 import com.example.auth.support.TestRsaKeys;
 import com.example.auth.support.TestTokens;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import com.nimbusds.jwt.JWTParser;
 import com.nimbusds.jwt.SignedJWT;
+import java.text.ParseException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,11 +55,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.jwt.JwtValidationException;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -73,6 +92,9 @@ import org.springframework.transaction.PlatformTransactionManager;
  * <p>sp-docs/plan/phase2-auth-member.md AU-18 의 검증 표 중 응답과 카운터 값 쪽도 여기 있다(정본은
  * sp-docs/requirements/member.md §12). 트랜잭션 경계·연결과, 다른 연결이 끼어드는 대역이 필요한 행은
  * {@link LoginAttemptServiceTest} 가 본다. 카운터는 {@code JdbcTemplate} 으로 커밋된 값을 읽는다.
+ *
+ * <p>같은 계획 AU-35 의 검증 표 중 Refresh Token 의 꼴, 만료(저장된 행의 {@code expires_at}), 그 전의 꼴(JWT)로 저장된 세션의
+ * 전환도 여기 있다 (정본은 sp-docs/api-contract.md §2.1, sp-docs/requirements/member.md §6.0).
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -97,6 +119,16 @@ class AuthServiceTest {
 
 	/** 앱 시계를 바꿔 끼운다. 고정하지 않은 테스트에서는 시스템 시계다 ({@link MutableClock}). */
 	private static final MutableClock CLOCK = new MutableClock();
+
+	/**
+	 * AU-35 의 만료 줄이 앱 시계를 멈추는 시각. <b>시스템 시각과 멀다</b> — 만료를 만들거나 판정하는 쪽이 시스템 시계를 쓰면
+	 * 같은 시각 줄이나 1초 앞 줄이 빨개진다 (sp-docs/plan/phase2-auth-member.md AU-35 의 「줄을 고른 까닭」). 초 단위로 둔다 —
+	 * {@code expires_at} 은 {@code DATETIME} 이다.
+	 */
+	private static final LocalDateTime T = LocalDateTime.of(2031, 3, 1, 9, 0, 0);
+
+	/** sp-docs/api-contract.md §2.1: Refresh Token 은 32바이트 난수의 base64url(패딩 없음) 43자다. 점이 없다. */
+	private static final String REFRESH_TOKEN_FORM = "[A-Za-z0-9_-]{43}";
 
 	@DynamicPropertySource
 	static void jwtPrivateKey(DynamicPropertyRegistry registry) {
@@ -123,9 +155,13 @@ class AuthServiceTest {
 	@Autowired
 	private PasswordEncoder passwordEncoder;
 
-	/** {@link #세_실패_경로가_matches_를_한_번씩_한다} 가 서비스를 직접 만들 때 쓴다. */
+	/** 서비스를 직접 만드는 테스트가 넘긴다. 애플리케이션의 빈이다. */
 	@Autowired
 	private JwtTokenProvider jwtTokenProvider;
+
+	/** Refresh Token 의 수명 — 로그인과 회전이 {@code expires_at} 을 앱 시계 + 이 값으로 쓴다 (sp-docs/requirements/member.md §6.0). */
+	@Value("${jwt.refresh-token-validity}")
+	private Duration refreshTokenValidity;
 
 	/** AU-18 — 서비스를 직접 만드는 테스트가 넘긴다. 애플리케이션의 카운터 빈이다. */
 	@Autowired
@@ -144,10 +180,11 @@ class AuthServiceTest {
 	private AccountTokenRepository accountTokenRepository;
 
 	/**
-	 * 회전 전후를 비교할 픽스처를 만들 때 쓴다 ({@link #저장된_세션을_만든다}).
+	 * AU-35 전의 꼴 — Access Token 과 같은 꼴로 서명한 JWT — 의 Refresh Token 을 만들 때 쓴다 ({@link #저장된_세션을_만든다}와
+	 * 전환 줄).
 	 *
-	 * <p>애플리케이션의 서명 키를 그대로 쓰기 위해 빈을 받는다 — 테스트가 따로 키를 만들면
-	 * "서명은 옳은 옛 토큰"이 아니라 그냥 잘못된 토큰이 된다.
+	 * <p>애플리케이션의 서명 키를 그대로 쓰기 위해 빈을 받는다 — 「지금 키로 서명한」 값이어야 그 전에 발급돼 저장된 값과 같다.
+	 * 다른 키로 서명한 값은 그 테스트가 따로 만든다.
 	 */
 	@Autowired
 	private JwtEncoder jwtEncoder;
@@ -231,11 +268,8 @@ class AuthServiceTest {
 	}
 
 	/**
-	 * "값이 교체된다"를 결정적으로 본다.
-	 *
-	 * <p>{@link #재로그인해도_1행이고_id_가_같다} 만으로는 교체를 증명하지 못한다 — 같은 초 안에 두 번
-	 * 로그인하면 claim 이 모두 같아(sp-docs/api-contract.md §6 에 {@code jti} 가 없다) 두 토큰의
-	 * 문자열이 같아진다. 그래서 <b>다른 값이 들어 있는 행</b>을 먼저 심고 그것이 사라지는지 본다.
+	 * "값이 교체된다"를 결정적으로 본다 — <b>다른 값이 들어 있는 행</b>을 먼저 심고 그것이 사라지는지, 만료도 새 발급 기준으로
+	 * 바뀌는지 본다. 심는 값은 AU-35 전의 꼴(JWT 모양)으로 조립한 값이다 — 그 전에 저장된 세션이 있는 계정의 로그인이다.
 	 */
 	@Test
 	@DisplayName("이미 행이 있으면 옛 토큰 값이 사라지고 같은 행이 새 값으로 교체된다")
@@ -863,27 +897,77 @@ class AuthServiceTest {
 	 *
 	 * <p>{@code JwtTokenProviderTest} 가 같은 단언을 하지만 거기서 보는 것은 발급기 단독 호출
 	 * 결과다. <b>로그인이 실제로 내보낸 토큰</b>에 대해 다시 본다.
+	 *
+	 * <p><b>그 Claim 은 Access Token 의 것이다.</b> Refresh Token 은 JWT 가 아니어서 Claim 이 없다 (sp-docs/api-contract.md
+	 * §2.1·§6) — 앞 판의 이 테스트는 두 토큰의 Claim 을 같은 단언으로 봤다.
 	 */
 	@Test
-	@DisplayName("로그인이 발급한 토큰의 claim 이 계정 정보와 일치하고 nickname 이 없다")
+	@DisplayName("로그인이 발급한 Access Token 의 claim 이 계정 정보와 일치하고 nickname 이 없으며, Refresh Token 은 JWT 가 아니다")
 	void 발급된_토큰의_claim() throws Exception {
 		Account account = 계정을_만든다("claim@example.com");
 
 		TokenResponse response = this.authService.login(로그인("claim@example.com", RAW_PASSWORD));
 
-		for (String token : List.of(response.accessToken(), response.refreshToken())) {
-			Map<String, Object> claims = SignedJWT.parse(token).getJWTClaimsSet().getClaims();
+		Map<String, Object> claims = SignedJWT.parse(response.accessToken()).getJWTClaimsSet().getClaims();
+		assertThat(claims.get("sub"))
+				.as("sub 은 account.id 의 문자열이다 (sp-docs/api-contract.md §6)")
+				.isEqualTo(String.valueOf(account.getId()));
+		assertThat(claims.get("role")).isEqualTo(Role.USER.name());
+		assertThat(claims.get("iss")).isEqualTo("auth-service");
+		assertThat(claims)
+				.as("auth 는 닉네임을 소유하지 않는다 (sp-docs/api-contract.md §6)")
+				.doesNotContainKey("nickname")
+				.containsOnlyKeys(CONTRACT_CLAIMS);
 
-			assertThat(claims.get("sub"))
-					.as("sub 은 account.id 의 문자열이다 (sp-docs/api-contract.md §6)")
-					.isEqualTo(String.valueOf(account.getId()));
-			assertThat(claims.get("role")).isEqualTo(Role.USER.name());
-			assertThat(claims.get("iss")).isEqualTo("auth-service");
-			assertThat(claims)
-					.as("auth 는 닉네임을 소유하지 않는다 (sp-docs/api-contract.md §6)")
-					.doesNotContainKey("nickname")
-					.containsOnlyKeys(CONTRACT_CLAIMS);
+		assertThatThrownBy(() -> JWTParser.parse(response.refreshToken()))
+				.as("Refresh Token 은 JWT 가 아니다 — Claim 이 없다 (sp-docs/api-contract.md §2.1)")
+				.isInstanceOf(ParseException.class);
+	}
+
+	// --- AU-35 Refresh Token 의 꼴 (sp-docs/api-contract.md §2.1) ---
+
+	@Test
+	@DisplayName("로그인이 낸 Refresh Token 은 43자 base64url 이고 점이 없으며, 공개키만 가진 디코더가 거부하고, 저장된 token 과 같다")
+	void 로그인이_낸_Refresh_Token_의_꼴() {
+		Account account = 계정을_만든다("au35-form-login@example.com");
+
+		TokenResponse response = this.authService.login(로그인("au35-form-login@example.com", RAW_PASSWORD));
+
+		refreshToken_의_꼴이다(response.refreshToken());
+		assertThat(행(account).getToken())
+				.as("평문 그대로 저장한다 — 재발급이 그 값으로 행을 찾는다 (sp-docs/requirements/member.md §6.0)")
+				.isEqualTo(response.refreshToken());
+	}
+
+	/**
+	 * 토큰 하나로는 패딩 없는 표준 base64 를 놓친다 — {@code +}·{@code /} 가 43자에 하나도 없을 확률이 4분의 1 남짓이다. 그래서
+	 * 열 개의 글자를 본다. 계정마다 같은 값을 내는 구현은 서로 다르다는 단언이 잡는다 (sp-docs/plan/phase2-auth-member.md AU-35 의
+	 * 「줄을 고른 까닭」).
+	 */
+	@Test
+	@DisplayName("같은 계정이 잇달아 열 번 로그인해 받은 Refresh Token 은 서로 다르고 모두 43자 base64url 이다")
+	void 잇단_로그인의_Refresh_Token_은_서로_다르다() {
+		계정을_만든다("au35-form-ten@example.com");
+
+		List<String> refreshTokens = new ArrayList<>();
+		for (int i = 0; i < 10; i++) {
+			refreshTokens.add(this.authService.login(로그인("au35-form-ten@example.com", RAW_PASSWORD)).refreshToken());
 		}
+
+		assertThat(refreshTokens).as("같은 초의 두 발급도 다르다 — 난수다").doesNotHaveDuplicates();
+		refreshTokens.forEach(AuthServiceTest::refreshToken_의_꼴이다);
+	}
+
+	@Test
+	@DisplayName("재발급이 낸 Refresh Token 은 43자 base64url 이고 제시한 값과 다르다")
+	void 재발급이_낸_Refresh_Token_의_꼴() {
+		계정을_만든다("au35-form-reissue@example.com");
+		String 제시 = this.authService.login(로그인("au35-form-reissue@example.com", RAW_PASSWORD)).refreshToken();
+
+		String 새_토큰 = this.authService.reissue(new ReissueRequest(제시)).refreshToken();
+
+		refreshToken_의_꼴이다(새_토큰);
+		assertThat(새_토큰).isNotEqualTo(제시);
 	}
 
 	// --- AU-07 재발급·로그아웃 (sp-docs/requirements/member.md §1 MR-05·MR-06, §6) ---
@@ -1091,9 +1175,8 @@ class AuthServiceTest {
 	 * 같은 토큰으로 겹친 재발급 두 건. <b>H2 에서 돈다 — 이것만으로 판정하지 않는다</b>
 	 * (sp-docs/requirements/member.md §6.3). 실 MySQL 쪽은 로컬 기동으로 따로 본다.
 	 *
-	 * <p><b>어느 쪽이 회전하고 어느 쪽이 유예인지 단언하지 않는다.</b> 같은 초에 발급하면 새 토큰이
-	 * 제시 토큰과 같을 수 있고(§6.2) 실행 순서도 정할 수 없다. 결과로 단언한다 — 둘 다 성공하고,
-	 * 받은 Refresh Token 이 같고, 그것이 저장값이다.
+	 * <p><b>어느 쪽이 회전하고 어느 쪽이 유예인지 단언하지 않는다.</b> 실행 순서를 정할 수 없다. 결과로 단언한다 — 둘 다
+	 * 성공하고, 받은 Refresh Token 이 같고, 그것이 저장값이다.
 	 */
 	@Test
 	@DisplayName("같은 토큰으로 동시에 보낸 재발급 두 건이 둘 다 성공하고 같은 저장값을 받는다")
@@ -1123,10 +1206,8 @@ class AuthServiceTest {
 	}
 
 	/**
-	 * <b>저장값 대조가 유일한 방어선이다.</b> Access Token 은 Refresh Token 과 같은 키로 서명되고
-	 * claim 집합도 같으며 만료도 지나지 않았다 — 다른 것은 {@code exp} 하나다
-	 * (sp-docs/api-contract.md §6). 그래서 서명·만료 검증만으로는 둘을 구별할 수 없고,
-	 * {@code refresh_token} 저장값과의 대조가 그것을 막는다.
+	 * 같은 로그인의 Access Token 을 Refresh Token 자리에 낸다. 재발급은 꼴을 보지 않고 저장값과 대조하므로
+	 * (sp-docs/requirements/member.md §6.0) 서명과 만료가 멀쩡한 JWT 라도 어느 행의 값과도 같지 않으면 거부된다.
 	 */
 	@Test
 	@DisplayName("서명과 만료가 멀쩡해도 저장값과 다른 토큰은 거부된다 — 같은 로그인의 Access Token")
@@ -1147,9 +1228,8 @@ class AuthServiceTest {
 	@DisplayName("만료된 Refresh Token 은 A003 으로 거부된다")
 	void 만료된_토큰은_거부된다() {
 		Account account = 계정을_만든다("expired@example.com");
-		// 15일 전 발급으로 서명하면 exp 가 하루 전이다. 디코더의 기본 clock skew 가 60초이므로
-		// (측정: JwtTimestampValidator) 그보다 충분히 과거여야 만료로 판정된다.
-		// 저장값과 일치시킨다 — 만료가 유일한 거부 사유가 되도록
+		// 15일 전에 발급한 세션이면 행의 expires_at 이 하루 전이다 — 만료는 그 값이 정한다
+		// (sp-docs/requirements/member.md §6.0). 저장값과 일치시킨다 — 만료가 유일한 거부 사유가 되도록
 		String 만료된_토큰 = 저장된_세션을_만든다(
 				account, Instant.now().minus(Duration.ofDays(15))).getToken();
 
@@ -1161,15 +1241,15 @@ class AuthServiceTest {
 	}
 
 	@Test
-	@DisplayName("서명이 변조된 Refresh Token 은 A002 로 거부된다")
+	@DisplayName("저장된 Refresh Token 의 한 글자를 바꾼 값은 A002 로 거부된다")
 	void 변조된_토큰은_거부된다() {
 		Account account = 계정을_만든다("tampered@example.com");
 		String 저장된_토큰 = 저장된_세션을_만든다(account, 조금_전()).getToken();
 
-		BusinessException thrown = 재발급에_실패한다(TestTokens.tamperSignature(저장된_토큰));
+		BusinessException thrown = 재발급에_실패한다(한_글자를_바꾼다(저장된_토큰));
 
 		assertThat(thrown.getErrorCode())
-				.as("서명 오류는 A002 다 (sp-docs/api-contract.md §8.1)")
+				.as("어느 행에도 없는 값은 A002 다 (sp-docs/requirements/member.md §6.0, sp-docs/api-contract.md §8.1)")
 				.isEqualTo(ErrorCode.INVALID_TOKEN);
 		assertThat(this.refreshTokenRepository.findAll())
 				.singleElement()
@@ -1294,6 +1374,228 @@ class AuthServiceTest {
 				.isEmpty();
 	}
 
+	// --- AU-35 만료 — 저장된 행의 expires_at 이 판정한다 (sp-docs/requirements/member.md §6.0) ---
+
+	/**
+	 * 로그인할 때 앱 시계를 {@link #T} 에 멈추면 로그인이 쓴 {@code expires_at} 이 T + 수명이다. 판정 시각이 그 값과 같으면
+	 * {@code A003} 이다 — 「같거나 뒤」 의 경계다. 거부는 행을 쓰지 않는다.
+	 */
+	@Test
+	@DisplayName("로그인할 때 앱 시계가 T 면 T + 수명에 한 재발급은 A003 이고 행이 그대로다")
+	void 로그인_뒤_만료_같은_시각은_A003() {
+		Account account = 계정을_만든다("au35-expiry-login@example.com");
+		CLOCK.set(T);
+		String 토큰 = this.authService.login(로그인("au35-expiry-login@example.com", RAW_PASSWORD)).refreshToken();
+		RefreshToken 로그인_뒤 = 행(account);
+		assertThat(로그인_뒤.getExpiresAt())
+				.as("로그인이 쓴 만료 — 그때의 앱 시계 + 수명 (sp-docs/requirements/member.md §6.0)")
+				.isEqualTo(T.plus(this.refreshTokenValidity));
+
+		CLOCK.set(T.plus(this.refreshTokenValidity));
+		BusinessException thrown = 재발급에_실패한다(토큰);
+
+		assertThat(thrown.getErrorCode()).as("만료는 A003 이다 (sp-docs/api-contract.md §2.1)").isEqualTo(ErrorCode.EXPIRED_TOKEN);
+		행이_그대로다(account, 로그인_뒤);
+	}
+
+	@Test
+	@DisplayName("같은 재발급을 그 1초 앞(T + 수명 - 1초)에 하면 200 이다")
+	void 로그인_뒤_만료_1초_앞은_200() {
+		계정을_만든다("au35-expiry-login-before@example.com");
+		CLOCK.set(T);
+		String 토큰 = this.authService.login(로그인("au35-expiry-login-before@example.com", RAW_PASSWORD)).refreshToken();
+
+		CLOCK.set(T.plus(this.refreshTokenValidity).minusSeconds(1));
+		TokenResponse response = this.authService.reissue(new ReissueRequest(토큰));
+
+		assertThat(response.grantType()).as("거부하지 않고 TokenResponse 를 준다 — 200").isEqualTo("Bearer");
+	}
+
+	/**
+	 * 회전은 같은 조건부 UPDATE 에서 {@code expires_at} 을 회전 때의 앱 시계 + 수명으로 새로 쓴다 (sp-docs/requirements/member.md
+	 * §6.0·§6.3). 회전을 T + 1일에 두어 로그인 뒤의 만료와 갈리게 한다 — 회전이 옛 값을 두거나, 옛 값에 수명을 더하거나, 시스템
+	 * 시계로 쓰면 이 값이 다르다.
+	 */
+	@Test
+	@DisplayName("로그인 T, 회전 T + 1일 — 회전이 200 이고 행의 expires_at 이 T + 1일 + 수명이다")
+	void 회전이_expires_at_을_새로_쓴다() {
+		Account account = 계정을_만든다("au35-expiry-rotate@example.com");
+		CLOCK.set(T);
+		String 토큰 = this.authService.login(로그인("au35-expiry-rotate@example.com", RAW_PASSWORD)).refreshToken();
+
+		CLOCK.set(T.plusDays(1));
+		TokenResponse response = this.authService.reissue(new ReissueRequest(토큰));
+
+		assertThat(response.grantType()).as("회전이 거부되지 않았다 — 200").isEqualTo("Bearer");
+		assertThat(행(account).getExpiresAt())
+				.as("회전 때의 앱 시계 + 수명 (sp-docs/requirements/member.md §6.0)")
+				.isEqualTo(T.plusDays(1).plus(this.refreshTokenValidity));
+	}
+
+	@Test
+	@DisplayName("그 회전이 낸 Refresh Token 을 T + 1일 + 수명에 재발급하면 A003 이고 행이 그대로다")
+	void 회전_뒤_만료_같은_시각은_A003() {
+		Account account = 계정을_만든다("au35-expiry-rotated@example.com");
+		String 회전된_토큰 = T에_로그인하고_T_더하기_1일에_회전한다(account);
+		RefreshToken 회전_뒤 = 행(account);
+
+		CLOCK.set(T.plusDays(1).plus(this.refreshTokenValidity));
+		BusinessException thrown = 재발급에_실패한다(회전된_토큰);
+
+		assertThat(thrown.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN);
+		행이_그대로다(account, 회전_뒤);
+	}
+
+	@Test
+	@DisplayName("같은 재발급을 그 1초 앞(T + 1일 + 수명 - 1초)에 하면 200 이다")
+	void 회전_뒤_만료_1초_앞은_200() {
+		Account account = 계정을_만든다("au35-expiry-rotated-before@example.com");
+		String 회전된_토큰 = T에_로그인하고_T_더하기_1일에_회전한다(account);
+
+		CLOCK.set(T.plusDays(1).plus(this.refreshTokenValidity).minusSeconds(1));
+		TokenResponse response = this.authService.reissue(new ReissueRequest(회전된_토큰));
+
+		assertThat(response.grantType()).as("거부하지 않고 TokenResponse 를 준다 — 200").isEqualTo("Bearer");
+	}
+
+	/**
+	 * 직전 토큰은 만료를 따로 보지 않는다 — 유예가 판정한다 (sp-docs/requirements/member.md §6.0). 저장값이 이미 바뀐 뒤 만료된
+	 * 토큰은 {@code A002} 다 (sp-docs/api-contract.md §2.1). 판정 시각은 그 행의 {@code expires_at}(회전 뒤의 만료)과 같고 로그인
+	 * 때의 만료보다 뒤다 — 직전 토큰에도 그 행의 만료를 보는 구현은 여기서 {@code A003} 을 낸다.
+	 */
+	@Test
+	@DisplayName("로그인 T, 회전 T + 1일 — 로그인 때의 토큰(직전 토큰)을 T + 1일 + 수명에 재발급하면 A003 이 아니라 A002 이고 행이 그대로다")
+	void 회전_뒤_만료_시각의_직전_토큰은_A002() {
+		Account account = 계정을_만든다("au35-expiry-previous@example.com");
+		CLOCK.set(T);
+		String 로그인_토큰 = this.authService.login(로그인("au35-expiry-previous@example.com", RAW_PASSWORD)).refreshToken();
+		LocalDateTime 로그인_때의_만료 = 행(account).getExpiresAt();
+		CLOCK.set(T.plusDays(1));
+		this.authService.reissue(new ReissueRequest(로그인_토큰));
+		RefreshToken 회전_뒤 = 행(account);
+		LocalDateTime 판정_시각 = T.plusDays(1).plus(this.refreshTokenValidity);
+		assertThat(회전_뒤.getPreviousToken()).as("전제 — 로그인 때의 토큰이 그 행의 직전 토큰이다").isEqualTo(로그인_토큰);
+		assertThat(회전_뒤.getExpiresAt())
+				.as("전제 — 판정 시각이 그 행의 expires_at(회전 뒤의 만료)과 같거나 뒤다")
+				.isBeforeOrEqualTo(판정_시각);
+		assertThat(로그인_때의_만료).as("전제 — 판정 시각이 로그인 때의 만료와도 같거나 뒤다").isBeforeOrEqualTo(판정_시각);
+
+		CLOCK.set(판정_시각);
+		BusinessException thrown = 재발급에_실패한다(로그인_토큰);
+
+		assertThat(thrown.getErrorCode())
+				.as("직전 토큰은 만료를 따로 보지 않는다 — 유예 밖이라 A002 다 (sp-docs/requirements/member.md §6.0)")
+				.isEqualTo(ErrorCode.INVALID_TOKEN);
+		행이_그대로다(account, 회전_뒤);
+	}
+
+	// --- AU-35 전환 — 그 전의 꼴(JWT)로 저장된 세션. 재발급은 값의 꼴을 보지 않는다 (sp-docs/requirements/member.md §6.0) ---
+
+	@Test
+	@DisplayName("그 전의 꼴(지금 키로 서명한 JWT)을 token 으로 심은 행의 재발급은 200 이고, 새 Refresh Token 은 43자 base64url, 직전 토큰은 심은 값이다")
+	void 그_전의_꼴로_저장된_세션이_이어진다() {
+		Account account = 계정을_만든다("au35-legacy@example.com");
+		String 심은_값 = TestTokens.signed(this.jwtEncoder, account.getId(), account.getRole(),
+				Instant.now().minusSeconds(10), this.refreshTokenValidity);
+		세션을_심는다(account, 심은_값, LocalDateTime.now().plus(this.refreshTokenValidity));
+
+		String 새_토큰 = this.authService.reissue(new ReissueRequest(심은_값)).refreshToken();
+
+		refreshToken_의_꼴이다(새_토큰);
+		RefreshToken row = 행(account);
+		assertThat(row.getToken()).isEqualTo(새_토큰);
+		assertThat(row.getPreviousToken()).isEqualTo(심은_값);
+	}
+
+	/** 키를 다시 만든 뒤의 꼴이다 — 재발급은 서명을 보지 않으므로 세션이 이어진다 (sp-docs/security.md §3 의 「키 재생성」). */
+	@Test
+	@DisplayName("심은 JWT 를 다른 키로 서명했어도(exp 는 남았다) 재발급은 200 이고, 새 Refresh Token 은 43자 base64url, 직전 토큰은 심은 값이다")
+	void 다른_키로_서명한_그_전의_꼴도_이어진다() throws Exception {
+		Account account = 계정을_만든다("au35-legacy-other-key@example.com");
+		JwtEncoder 다른_키 = new NimbusJwtEncoder(new ImmutableJWKSet<>(
+				new JWKSet(new RSAKeyGenerator(2048).keyID("au35-other-key").generate())));
+		String 심은_값 = TestTokens.signed(다른_키, account.getId(), account.getRole(),
+				Instant.now().minusSeconds(10), this.refreshTokenValidity);
+		assertThatThrownBy(() -> 공개키만_가진_디코더().decode(심은_값))
+				.as("전제 — 지금 키로는 서명이 맞지 않는다(만료가 아니다)")
+				.isInstanceOf(JwtException.class)
+				.isNotInstanceOf(JwtValidationException.class);
+		세션을_심는다(account, 심은_값, LocalDateTime.now().plus(this.refreshTokenValidity));
+
+		String 새_토큰 = this.authService.reissue(new ReissueRequest(심은_값)).refreshToken();
+
+		refreshToken_의_꼴이다(새_토큰);
+		assertThat(행(account).getPreviousToken()).isEqualTo(심은_값);
+	}
+
+	@Test
+	@DisplayName("심은 JWT 가 지금 키로 서명했고 exp 가 지났어도 행의 expires_at 이 남았으면 재발급은 200 이고, 새 Refresh Token 은 43자 base64url, 직전 토큰은 심은 값이다")
+	void exp_가_지난_그_전의_꼴도_이어진다() {
+		Account account = 계정을_만든다("au35-legacy-exp-passed@example.com");
+		String 심은_값 = TestTokens.signed(this.jwtEncoder, account.getId(), account.getRole(),
+				Instant.now().minus(Duration.ofHours(2)), Duration.ofHours(1));
+		assertThatThrownBy(() -> 공개키만_가진_디코더().decode(심은_값))
+				.as("전제 — exp 가 지났다(서명은 맞다)")
+				.isInstanceOf(JwtValidationException.class);
+		세션을_심는다(account, 심은_값, LocalDateTime.now().plusDays(1));
+
+		String 새_토큰 = this.authService.reissue(new ReissueRequest(심은_값)).refreshToken();
+
+		refreshToken_의_꼴이다(새_토큰);
+		assertThat(행(account).getPreviousToken()).isEqualTo(심은_값);
+	}
+
+	/** 만료의 출처가 행의 {@code expires_at} 이라는 것을 그 전의 꼴에서도 본다 — JWT 의 {@code exp} 는 남았다. */
+	@Test
+	@DisplayName("심은 JWT 의 exp 가 판정 시각보다 뒤여도 행의 expires_at 이 판정 시각과 같으면 A003 이고 행이 그대로다")
+	void 그_전의_꼴의_만료도_행이_정한다() throws Exception {
+		Account account = 계정을_만든다("au35-legacy-row-expired@example.com");
+		LocalDateTime 판정_시각 = LocalDateTime.now().withNano(0);
+		String 심은_값 = TestTokens.signed(this.jwtEncoder, account.getId(), account.getRole(),
+				Instant.now().minusSeconds(10), this.refreshTokenValidity);
+		assertThat(SignedJWT.parse(심은_값).getJWTClaimsSet().getExpirationTime().toInstant())
+				.as("전제 — 심은 JWT 의 exp 는 판정 시각(앱 시계)보다 뒤다")
+				.isAfter(판정_시각.atZone(ZoneId.systemDefault()).toInstant());
+		RefreshToken 심은_행 = 세션을_심는다(account, 심은_값, 판정_시각);
+
+		CLOCK.set(판정_시각);
+		BusinessException thrown = 재발급에_실패한다(심은_값);
+
+		assertThat(thrown.getErrorCode()).isEqualTo(ErrorCode.EXPIRED_TOKEN);
+		행이_그대로다(account, 심은_행);
+	}
+
+	// --- AU-35 정확한 일치 — 행을 찾은 뒤 바이트로 같은지 다시 본다 (sp-docs/requirements/member.md §6.0) ---
+
+	/**
+	 * DB 가 끝 공백만 다른 값으로 그 행을 찾은 경우다 — MySQL 의 비교는 이진 콜레이션에서도 끝 공백을 가리지 않을 것이다(PAD SPACE,
+	 * sp-docs/domain-model.md §2.2). H2 는 끝 공백을 가려 그 행을 찾지 않아서, HTTP 의 끝 공백 줄
+	 * ({@code AuthControllerTest#끝_공백을_붙인_토큰_재발급})은 앱이 다시 보지 않아도 녹색이다. 그래서 리포지터리를 대역으로 바꿔
+	 * 「저장된 토큰 + 공백」 에 그 행을 돌려주게 하고, 서비스는 {@link #세_실패_경로가_matches_를_한_번씩_한다} 처럼 직접 만든다.
+	 *
+	 * <p>다시 보지 않거나 양쪽을 다듬어 견주면 그 값이 회전에 닿는다 — MySQL 에서는 회전의 WHERE 도 끝 공백을 가리지 않아 새 세션이
+	 * 나온다 (sp-docs/requirements/member.md §6.0). 그래서 응답과 함께 회전을 부르지 않았는지 본다. 대역이 그 값으로 조회를
+	 * 받았는지도 본다(대조) — 받지 않았으면 이 줄은 대역의 행을 거치지 않는다.
+	 */
+	@Test
+	@DisplayName("DB 가 끝 공백만 다른 값으로 그 행을 찾아도(MySQL 의 PAD SPACE) 재발급은 A002 이고 회전을 부르지 않는다")
+	void 끝_공백만_다른_값으로_찾은_행은_A002() {
+		Account account = 계정을_만든다("au35-pad-space@example.com");
+		String 끝_공백을_붙인_값 = this.authService.login(로그인("au35-pad-space@example.com", RAW_PASSWORD)).refreshToken() + " ";
+		RefreshTokenRepository padSpace = mock(RefreshTokenRepository.class);
+		willReturn(Optional.of(행(account))).given(padSpace).findByTokenOrPreviousToken(끝_공백을_붙인_값);
+		AuthService service = new AuthService(this.accountRepository, padSpace, this.passwordEncoder,
+				this.jwtTokenProvider, this.loginAttemptService, this.transactionManager, this.clock);
+
+		assertThatThrownBy(() -> service.reissue(new ReissueRequest(끝_공백을_붙인_값)))
+				.isInstanceOf(BusinessException.class)
+				.extracting(e -> ((BusinessException) e).getErrorCode())
+				.as("끝 공백만 다른 값은 지금 토큰도 직전 토큰도 아니다 (sp-docs/requirements/member.md §6.0)")
+				.isEqualTo(ErrorCode.INVALID_TOKEN);
+		verify(padSpace).findByTokenOrPreviousToken(끝_공백을_붙인_값);
+		verify(padSpace, never()).rotate(any(), any(), any(), any(), any());
+	}
+
 	/** 계정당 1행이다 (sp-docs/domain-model.md §2.2). 매번 DB 에서 다시 읽는다. */
 	private RefreshToken 행(Account account) {
 		return this.refreshTokenRepository.findByAccountId(account.getId()).orElseThrow();
@@ -1322,31 +1624,68 @@ class AuthServiceTest {
 	/**
 	 * "{@code 발급_시각} 에 로그인해 둔 상태"를 만든다 — {@code refresh_token} 행 하나와 그 토큰.
 	 *
-	 * <p>토큰은 {@link TestTokens#signed} 로 서명한다. <b>발급 경로를 쓸 수 없다</b> — 같은 초에
-	 * 두 번 발급하면 문자열이 같아져 회전 전후를 비교할 수 없기 때문이다
-	 * (sp-docs/requirements/member.md §6.2, sp-docs/conventions.md §9.2 의 예외).
+	 * <p>토큰은 {@link TestTokens#signed} 로 서명한 JWT 다 — <b>AU-35 전의 꼴이다</b>.
+	 * 재발급과 로그아웃은 값의 꼴을 보지 않으므로 (sp-docs/requirements/member.md §6.0·§6.4) 회전·유예·로그아웃의 판정은 지금
+	 * 발급하는 꼴(난수)의 세션과 같다 — 지금 꼴의 세션은 로그인으로 만든다(AU-35 의 꼴·만료 줄).
 	 *
-	 * <p>{@code expires_at} 은 그 발급 시각 기준으로 넣는다 — 토큰의 {@code exp} 와 어긋나지
-	 * 않게 한다.
+	 * <p>{@code expires_at} 은 그 발급 시각 + 수명으로 넣는다 — 로그인이 쓰는 「그때 + 수명」 과 같은 꼴이다. 만료는 그 값이
+	 * 정한다 (§6.0).
 	 */
 	private RefreshToken 저장된_세션을_만든다(Account account, Instant 발급_시각) {
-		Duration validity = this.jwtTokenProvider.getRefreshTokenValidity();
 		String token = TestTokens.signed(
-				this.jwtEncoder, account.getId(), account.getRole(), 발급_시각, validity);
+				this.jwtEncoder, account.getId(), account.getRole(), 발급_시각, this.refreshTokenValidity);
+		return 세션을_심는다(account, token,
+				LocalDateTime.ofInstant(발급_시각.plus(this.refreshTokenValidity), ZoneId.systemDefault()));
+	}
 
+	/** 그 계정의 행을 {@code token}·{@code expiresAt} 으로 심는다. 직전 토큰과 회전 시각은 비어 있다 — 로그인한 직후의 행이다. */
+	private RefreshToken 세션을_심는다(Account account, String token, LocalDateTime expiresAt) {
 		return this.refreshTokenRepository.saveAndFlush(RefreshToken.builder()
 				.accountId(account.getId())
 				.token(token)
-				.expiresAt(LocalDateTime.ofInstant(발급_시각.plus(validity), ZoneId.systemDefault()))
+				.expiresAt(expiresAt)
 				.build());
 	}
 
 	/**
-	 * 지금과 <b>다른 초</b>. 재발급이 돌려주는 토큰이 저장값과 달라야 회전을 관찰할 수 있다
-	 * (sp-docs/requirements/member.md §6.2).
+	 * 지금과 <b>다른 초</b>의 발급 시각. AU-35 전에는 재발급이 돌려주는 Refresh Token(JWT)이 같은 초에 같은 문자열이어서 회전
+	 * 전후를 가르려고 썼다 (sp-docs/conventions.md §9.2 의 예외). 지금 재발급이 내는 Refresh Token 은 난수라 그 까닭은 없고,
+	 * 그 세션의 {@code expires_at} 이 지금 + 수명보다 조금 앞이라는 것만 남는다 — 만료 전이다.
 	 */
 	private static Instant 조금_전() {
 		return Instant.now().minusSeconds(10);
+	}
+
+	/** AU-35 — 앱 시계 {@link #T} 에 로그인하고 T + 1일에 회전한다. 회전이 낸 Refresh Token 을 돌려준다. */
+	private String T에_로그인하고_T_더하기_1일에_회전한다(Account account) {
+		CLOCK.set(T);
+		String 토큰 = this.authService.login(로그인(account.getEmail(), RAW_PASSWORD)).refreshToken();
+		CLOCK.set(T.plusDays(1));
+		return this.authService.reissue(new ReissueRequest(토큰)).refreshToken();
+	}
+
+	/**
+	 * sp-docs/api-contract.md §2.1 의 꼴이다 — 43자 base64url(패딩·표준 알파벳의 {@code +}·{@code /}·점이 없다)이고, 공개키만
+	 * 가진 디코더(member·board 가 Bearer 를 검증하는 꼴)가 거부한다.
+	 */
+	private static void refreshToken_의_꼴이다(String refreshToken) {
+		assertThat(refreshToken).as("43자 base64url 이다 — 점이 없다").matches(REFRESH_TOKEN_FORM);
+		assertThatThrownBy(() -> 공개키만_가진_디코더().decode(refreshToken))
+				.as("공개키만 가진 디코더가 거부한다 — Access Token 자리에서 통하지 않는다")
+				.isInstanceOf(JwtException.class);
+	}
+
+	/** 공개키 하나만 든 디코더 — member·board 의 검증과 같은 꼴이다. 키는 애플리케이션의 서명 키와 같은 키 페어다 ({@link TestRsaKeys}). */
+	private static JwtDecoder 공개키만_가진_디코더() {
+		return NimbusJwtDecoder.withPublicKey(TestRsaKeys.publicKey())
+				.signatureAlgorithm(SignatureAlgorithm.RS256)
+				.build();
+	}
+
+	/** 첫 글자를 다른 base64url 글자로 바꾼다 — 어느 행의 값과도 같지 않다. */
+	private static String 한_글자를_바꾼다(String token) {
+		char replacement = (token.charAt(0) == 'A') ? 'B' : 'A';
+		return replacement + token.substring(1);
 	}
 
 	/** 두 실패를 서로 비교해야 하므로 예외 객체 자체가 필요하다. */
@@ -1441,11 +1780,8 @@ class AuthServiceTest {
 	}
 
 	/**
-	 * 발급 토큰과 같은 모양·길이(557자)의 문자열. <b>조립한 값이다.</b>
-	 *
-	 * <p>발급 경로로 만들면 안 되는 자리에만 쓴다 — {@code jti} 가 없고 {@code iat} 가 초
-	 * 단위이므로 같은 계정의 두 발급이 같은 초에 일어나면 문자열이 완전히 같아져 "교체됐다"를
-	 * 볼 수 없다 (sp-docs/conventions.md §9.2 의 예외). {@code Thread.sleep} 으로 우회하지 않는다.
+	 * AU-35 전의 Refresh Token(JWT)과 같은 모양·길이(557자)의 문자열. <b>조립한 값이다.</b> 그 전에 저장된 값이 행에 남은
+	 * 상태를 만든다 — 지금 발급하는 꼴(43자 난수)과 다른 값이다 (sp-docs/domain-model.md §2.2 의 블록인용).
 	 */
 	private static String jwtShapedToken(String marker) {
 		String body = marker + "x".repeat(555 - marker.length());

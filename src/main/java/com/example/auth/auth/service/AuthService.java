@@ -51,7 +51,10 @@ public class AuthService {
 	/** BCrypt strength 10. 빈은 AU-04 의 {@code SecurityConfig} 가 만든다 (sp-docs/security.md §1). */
 	private final PasswordEncoder passwordEncoder;
 
-	/** 서명은 AU-04 의 산출물에 맡긴다. Claim 계약은 sp-docs/api-contract.md §6 이다. */
+	/**
+	 * 발급은 AU-04 의 산출물에 맡긴다 — Access Token 은 서명한 JWT(Claim 계약은 sp-docs/api-contract.md §6)이고 Refresh Token 은
+	 * JWT 가 아닌 난수다(sp-docs/api-contract.md §2.1).
+	 */
 	private final JwtTokenProvider jwtTokenProvider;
 
 	/**
@@ -77,8 +80,8 @@ public class AuthService {
 	private final String dummyPasswordHash;
 
 	/**
-	 * 앱 시계. 회전 시각과 유예의 판정 시각이 이 시계 하나에서 나온다
-	 * (sp-docs/domain-model.md §2.2). DB 의 {@code NOW()} 를 쓰지 않는다.
+	 * 앱 시계. 회전 시각과 유예의 판정 시각, Refresh Token 의 만료 시각({@code expires_at})과 그 판정 시각이 같은 이 시계에서
+	 * 나온다 (sp-docs/domain-model.md §2.2, sp-docs/requirements/member.md §6.0). DB 의 {@code NOW()} 를 쓰지 않는다.
 	 */
 	private final Clock clock;
 
@@ -210,7 +213,13 @@ public class AuthService {
 	}
 
 	/**
-	 * MR-05 — 토큰 재발급 (sp-docs/requirements/member.md §6, sp-docs/security.md §4).
+	 * MR-05 — 토큰 재발급 (sp-docs/requirements/member.md §6·§6.0, sp-docs/security.md §4).
+	 *
+	 * <p><b>제시된 값으로 행을 찾아 판정한다.</b> Refresh Token 은 JWT 가 아니어서 서명도 {@code sub} 도 없다
+	 * (sp-docs/api-contract.md §2.1). 지금 토큰이나 직전 토큰이 그 값과 바이트로 같은 행이 세션이고, 없으면 {@code A002} 다.
+	 * <b>값의 꼴은 보지 않는다</b> — 그 전에 발급돼 저장된 JWT 꼴의 값도 서명·{@code exp} 를 보지 않고 같은 판정을 받는다.
+	 * 만료는 그 값이 지금 토큰일 때 <b>그 행의 {@code expires_at}</b> 이 정한다 — 판정 시각이 그 값과 같거나 뒤면 {@code A003}
+	 * 이다. 직전 토큰은 아래 유예가 판정한다.
 	 *
 	 * <p><b>조회와 {@code account.deleted} 확인이 같은 트랜잭션이고, 회전은 조건부 UPDATE 다.</b>
 	 * 그러지 않으면 탈퇴와 겹칠 때 삭제한 행이 되살아나 탈퇴 계정이 14일간 갱신할 수 있다
@@ -226,32 +235,42 @@ public class AuthService {
 	 * 회전이 0행이고 제시된 토큰이 직전 토큰이며 유예 안이면, 다시 회전하지 않고 새 Access Token
 	 * 과 <b>지금 저장된</b> Refresh Token 을 준다 — {@link #withinReuseGrace}.
 	 *
-	 * <p>거부는 모두 {@code A002} 다 — 세션이 없는 것(로그아웃·탈퇴), 저장값과도 유예 안의 직전
-	 * 토큰과도 다른 것(유예 밖의 직전 토큰·그보다 앞의 토큰·Access Token), 탈퇴 계정의 유효
-	 * 토큰. <b>사유를 구분해 내보내지 않는다</b> (sp-docs/api-contract.md §2.1) — 어느 쪽이
+	 * <p>거부는 만료만 {@code A003} 이고 나머지는 모두 {@code A002} 다 — 행이 없는 것(로그아웃·탈퇴·어느 행에도 없는 값),
+	 * 바이트로 같지 않은 것, 저장값과도 유예 안의 직전 토큰과도 다른 것(유예 밖의 직전 토큰·그보다 앞의 토큰·Access Token),
+	 * 탈퇴 계정의 유효 토큰. <b>사유를 구분해 내보내지 않는다</b> (sp-docs/api-contract.md §2.1) — 어느 쪽이
 	 * 틀렸는지 알려주면 탈퇴 여부나 세션 존재가 드러난다.
 	 */
 	@Transactional
 	public TokenResponse reissue(ReissueRequest request) {
-		// 토큰이 아예 없으면 A001 이다. decode(null) 은 JwtException 이 아니라 NPE 를 던져
-		// 500 C005 로 새어 나간다 — 그 전에 끊는다
+		// 토큰이 아예 없으면 A001 이다 — 제시된 자격증명이 없으므로 A002(유효하지 않은 토큰)가 아니다
+		// (sp-docs/api-contract.md §8.1). 아래 조회에 넘기면 어느 행과도 맞지 않아 A002 가 된다 — 그 전에 끊는다
 		if (!StringUtils.hasText(request.refreshToken())) {
 			throw new BusinessException(ErrorCode.UNAUTHORIZED);
 		}
 		String presented = request.refreshToken();
 
-		// 서명·만료 검증이 먼저다. 통과하지 못하면 A002(서명·형식)·A003(만료)이다
-		Long accountId = this.jwtTokenProvider.verifiedAccountId(presented);
-
 		// --- 아래가 한 트랜잭션이다 (sp-docs/requirements/member.md §6) ---
 
-		// 조회. 세션이 남아 있는지만 본다 — 저장값 일치는 아래 회전의 WHERE 가 판정한다.
-		// 여기서 값을 한 번 더 비교하지 않는 이유: 비교가 두 군데면 조건부 UPDATE 의
-		// 0행 경로가 단일 스레드에서 도달 불가능해져, 회전이 실제로 판정하고 있는지
-		// 테스트로 확인할 수 없다
-		if (this.refreshTokenRepository.findByAccountId(accountId).isEmpty()) {
+		// 어느 세션인가 — 지금 토큰이나 직전 토큰이 제시값과 같은 행. 값의 꼴은 보지 않는다 (§6.0).
+		// 이 조회는 판정이 아니다 — 지금 세션인가는 아래 회전의 WHERE 와 유예의 잠금 읽기가 최신 커밋 값으로 정한다.
+		// 직전 토큰은 여기를 지나 회전의 WHERE 에서 0행이 된다 — 회전이 실제로 판정하는지를 단일 스레드의 테스트로도 본다
+		RefreshToken session = this.refreshTokenRepository.findByTokenOrPreviousToken(presented)
+				.orElseThrow(AuthService::invalidToken);
+
+		// 「같은」 은 바이트가 같다는 뜻이다 (§6.0). DB 의 비교는 콜레이션에 따라 대소문자만 다른 값으로도 행을 찾고, 끝 공백은
+		// 이진 콜레이션도 가리지 않을 것이다. 그런 값을 여기서 거르지 않으면 지금 토큰이 아니라고 읽혀 아래 만료를 건너뛰고,
+		// 회전의 WHERE(DB 의 비교)가 1행이 되어 새 세션이 나온다
+		boolean currentToken = presented.equals(session.getToken());
+		if (!currentToken && !presented.equals(session.getPreviousToken())) {
 			throw invalidToken();
 		}
+
+		// 만료 — 지금 토큰이면 그 행의 expires_at 이 정한다. 판정 시각이 그 값과 같거나 뒤면 A003 이다. 판정 시각은 expires_at 을
+		// 만든 것과 같은 앱 시계다. 직전 토큰은 만료를 따로 보지 않는다 — 아래 유예가 판정한다 (§6.0)
+		if (currentToken && !LocalDateTime.now(this.clock).isBefore(session.getExpiresAt())) {
+			throw new BusinessException(ErrorCode.EXPIRED_TOKEN);
+		}
+		Long accountId = session.getAccountId();
 
 		// 탈퇴 계정은 재발급받을 수 없다 (sp-docs/requirements/member.md §3 규칙 5).
 		// 이 검사가 조회·회전과 같은 트랜잭션에 있어야 한다 — 밖으로 빼면 탈퇴 커밋과
@@ -262,13 +281,13 @@ public class AuthService {
 
 		TokenResponse tokens = this.jwtTokenProvider.issue(account.getId(), account.getRole());
 
-		// 회전. 조건부 UPDATE 하나가 새 토큰·직전 토큰·회전 시각을 함께 쓴다 (§6.3).
+		// 회전. 조건부 UPDATE 하나가 새 토큰·만료·직전 토큰·회전 시각을 함께 쓴다 (§6.3).
+		// 만료는 회전 때의 앱 시계 + 14일이다 — 회전마다 그때부터 다시 센다 (§6.0).
 		// 회전 시각은 앱 시계를 마이크로초로 자른 값이다 — DATETIME(6) 에 넘는 소수부를 MySQL 이
 		// 반올림하면 저장값이 실제 회전보다 늦어질 수 있다 (sp-docs/domain-model.md §2.2).
 		//
-		// 같은 초에 두 번 발급하면 새 토큰이 저장값과 같은데(sp-docs/requirements/member.md
-		// §6.2) 그래도 1행이다 — 드라이버가 found rows 를 돌려주기 때문이다. 정당한 재발급이
-		// 거부되지 않으려면 JDBC URL 에 useAffectedRows=true 가 없어야 한다 (정본 §6.1)
+		// 값이 같은 회전도 1행이다 — 드라이버가 found rows 를 돌려주기 때문이다. Refresh Token 이 난수라 그 회전은 일어나지
+		// 않을 것으로 보지만, JDBC URL 에 useAffectedRows=true 를 두지 않는 규칙은 그대로다 (정본 §6.1)
 		int rotated = this.refreshTokenRepository.rotate(
 				accountId, presented, tokens.refreshToken(), refreshTokenExpiresAt(),
 				LocalDateTime.now(this.clock).truncatedTo(ChronoUnit.MICROS));
@@ -314,8 +333,9 @@ public class AuthService {
 	 * 도착한 옛 세션의 로그아웃은 맞지 않아 새 세션을 지우지 않는다. <b>대조와 삭제가 DELETE
 	 * 하나다</b> — 따로 하면 그 사이 커밋된 로그인의 행을 지울 수 있다.
 	 *
-	 * <p><b>멱등이다.</b> 맞지 않거나 행이 없으면 아무것도 하지 않는다. 서명은 검증하지 않는다 —
-	 * 만료된 토큰도 문자열이 맞으면 지운다.
+	 * <p><b>멱등이다.</b> 맞지 않거나 행이 없으면 아무것도 하지 않는다. 값의 꼴은 보지 않는다 — 문자열 대조가 판정이어서, 그 전에
+	 * 저장된 JWT 꼴의 값도 서명을 보지 않고, 만료된 토큰(행의 {@code expires_at} 이나 JWT 의 {@code exp} 가 지났다)도 문자열이
+	 * 맞으면 지운다.
 	 *
 	 * <p>Access Token 은 서버에 상태가 없어 즉시 무효화되지 않는다. 최대 노출은 그 만료까지다
 	 * (sp-docs/api-contract.md §6, sp-docs/security.md §5.3).
@@ -359,7 +379,7 @@ public class AuthService {
 	 * <p><b>직전 토큰과 회전 시각을 비운다</b>({@link RefreshToken#renew}) — 새 세션이므로 옛 세션의
 	 * 토큰이 유예로 새 세션을 얻지 못한다 (sp-docs/requirements/member.md §6.3).
 	 *
-	 * <p>{@code expires_at} 은 Refresh Token 만료(14일)다 (sp-docs/security.md §1). 시간대는
+	 * <p>{@code expires_at} 은 앱 시계 + Refresh Token 만료(14일)다 ({@link #refreshTokenExpiresAt}). 시간대는
 	 * 실행 환경이 정한다 (sp-docs/adr/0011).
 	 */
 	private void storeRefreshToken(Account verified, String refreshToken) {
@@ -381,14 +401,14 @@ public class AuthService {
 	}
 
 	/**
-	 * {@code refresh_token.expires_at} 에 넣을 값. Refresh Token 만료는 14일이다
-	 * (sp-docs/security.md §1). 시간대는 실행 환경이 정한다 (sp-docs/adr/0011).
+	 * {@code refresh_token.expires_at} 에 넣을 값 — 지금의 앱 시계 + Refresh Token 만료(14일, sp-docs/security.md §1). 로그인의
+	 * 저장과 재발급의 회전이 쓴다. 시간대는 실행 환경이 정한다 (sp-docs/adr/0011).
 	 *
-	 * <p>토큰의 {@code exp} claim 과 같은 설정값에서 나오지만 <b>만료 판정의 출처는 claim
-	 * 쪽이다</b> — 이유는 {@link JwtTokenProvider#verifiedAccountId} 에 있다.
+	 * <p><b>이 값이 Refresh Token 의 만료를 판정한다</b> — 토큰에는 만료가 실려 있지 않다 (sp-docs/requirements/member.md §6.0).
+	 * 판정 시각도 같은 앱 시계다({@link #reissue}). 여기서 시스템 시계를 쓰면 만들 때와 판정할 때의 시계가 갈린다.
 	 */
 	private LocalDateTime refreshTokenExpiresAt() {
-		return LocalDateTime.now().plus(this.jwtTokenProvider.getRefreshTokenValidity());
+		return LocalDateTime.now(this.clock).plus(this.jwtTokenProvider.getRefreshTokenValidity());
 	}
 
 	/** {@code AU003} 으로 끝나는 로그인의 경로가 이 예외를 함께 쓴다. 분기마다 만들면 언젠가 메시지가 갈린다. */

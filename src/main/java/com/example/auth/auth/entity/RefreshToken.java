@@ -48,11 +48,14 @@ public class RefreshToken {
 	private Long accountId;
 
 	/**
-	 * 발급된 JWT 원문. <b>길이 1024 는 측정값이다</b> — 이 서비스가 발급하는 토큰이 541~557자라
-	 * 512 로는 들어가지 않는다 (sp-docs/domain-model.md §2.2 의 측정표, AU-03R).
+	 * 발급된 Refresh Token 원문 — <b>JWT 가 아닌 43자 난수다</b> (sp-docs/api-contract.md §2.1). 재발급이 이 값으로 행을
+	 * 찾는다 (sp-docs/requirements/member.md §6.0).
 	 *
-	 * <p>문자셋(ascii)은 JPA 로 선언할 수 없고 마이그레이션이 정한다
-	 * ({@code V4__widen_refresh_token.sql}). 스키마의 출처는 Flyway 하나다.
+	 * <p><b>길이 1024 는 그 전의 JWT 를 잰 값이다</b> — 541~557자라 512 로는 들어가지 않았다 (sp-docs/domain-model.md §2.2 의
+	 * 측정표, AU-03R). 폭은 그대로 둔다 — 그 전에 저장된 JWT 꼴의 값이 다음 재발급이나 로그인까지 이 열에 남는다.
+	 *
+	 * <p>문자셋(ascii)과 콜레이션(ascii_bin)은 JPA 로 선언할 수 없고 마이그레이션이 정한다
+	 * ({@code V4__widen_refresh_token.sql}, {@code V10__refresh_token_exact_lookup.sql}). 스키마의 출처는 Flyway 하나다.
 	 */
 	@Column(nullable = false, length = 1024, unique = true)
 	private String token;
@@ -61,9 +64,9 @@ public class RefreshToken {
 	private LocalDateTime expiresAt;
 
 	/**
-	 * 직전 토큰 — 마지막 회전에서 제시된 토큰. 재사용 유예와 로그아웃의 대조에 쓴다
-	 * (sp-docs/domain-model.md §2.2, sp-docs/requirements/member.md §6.3·§6.4). 폭과 문자셋은
-	 * {@link #token} 과 같다({@code V5__add_refresh_token_previous.sql}).
+	 * 직전 토큰 — 마지막 회전에서 제시된 토큰. 재사용 유예와 로그아웃의 대조에 쓰고, 재발급이 이 값으로도 행을 찾는다
+	 * (sp-docs/domain-model.md §2.2, sp-docs/requirements/member.md §6.0·§6.3·§6.4). 폭·문자셋·콜레이션은
+	 * {@link #token} 과 같다({@code V5__add_refresh_token_previous.sql}, {@code V10__refresh_token_exact_lookup.sql}).
 	 *
 	 * <p>회전이 쓰고({@code RefreshTokenRepository.rotate(...)}) 로그인이 비운다({@link #renew}).
 	 */

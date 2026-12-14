@@ -10,8 +10,8 @@ import jakarta.validation.constraints.NotBlank;
  * 지울 계정은 이 값이 아니라 검증된 Access Token 의 {@code sub} 가 정한다.
  *
  * <p><b>{@code @NotBlank} 만 붙인다.</b> 없거나 비면 400 {@code C001} 이고 {@code fieldErrors} 에
- * {@code refreshToken} 이 담긴다 (§2.1). 형식(JWT 인지)은 보지 않는다 — 서명도 검증하지 않고
- * 문자열 대조가 판정이므로, JWT 가 아닌 값은 어느 행과도 맞지 않아 204 다.
+ * {@code refreshToken} 이 담긴다 (§2.1). 값의 꼴은 보지 않는다 — 문자열 대조가 판정이므로, 어느 행과도 맞지 않는 값은
+ * 204 다.
  * {@link ReissueRequest} 가 검증 애노테이션을 두지 않는 것과 다른 이유는 정본이 재발급에는 400
  * 경로를 두지 않았고 로그아웃에는 두었기 때문이다.
  */

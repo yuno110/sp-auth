@@ -13,6 +13,7 @@ import com.example.auth.support.TestRsaKeys;
 import jakarta.persistence.Column;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -38,15 +39,17 @@ import org.springframework.test.context.DynamicPropertySource;
  * sp-docs/requirements/member.md §6 에 있다. 회전이 조건부 UPDATE 가 아니라
  * "조회 → 삭제 → INSERT" 면 깨진다. 탈퇴로 지운 행이 되살아나 탈퇴한 계정이 14일간 토큰을
  * 갱신할 수 있게 된다.
- * <li>{@code 실제_발급_토큰이_그대로_저장된다} — <b>AU-03R 이 고친 결함의 회귀 테스트다.</b>
- * 이전 픽스처는 {@code "old.refresh.token"} 같은 17자여서 컬럼이 512자여도 통과했고, 실제 발급
- * 토큰(541~557자)이 들어가는 첫 지점은 세 항목 뒤인 AU-06 이었다
+ * <li>{@code 저장_후_조회}·{@code 컬럼_폭_경계} — <b>AU-03R 이 고친 결함의 회귀 테스트다.</b>
+ * 이전 픽스처는 {@code "old.refresh.token"} 같은 17자여서 컬럼이 512자여도 통과했고, 그때 발급하던
+ * 토큰(JWT, 541~557자)이 들어가는 첫 지점은 세 항목 뒤인 AU-06 이었다
  * (sp-docs/conventions.md §9.2).
  * </ol>
  *
  * <p><b>토큰 픽스처를 실제 길이로 만든다.</b> 길이의 근거는 sp-docs/domain-model.md §2.2 의
- * 측정표다. 지금 발급되는 토큰은 발급 경로로 만들고, 898자(4096비트 키 투영)와 1025자(제약
- * 확인)는 그 경로로 만들 수 없어 같은 문자 집합·모양으로 조립한다.
+ * 측정표다. 지금 발급되는 Refresh Token 은 JWT 가 아닌 43자 난수이고(sp-docs/api-contract.md §2.1) 발급 경로로
+ * 만든다. 폭 1024 는 그 전의 JWT 를 담으려고 잡은 값이고 그대로다 — 그 전에 저장된 JWT 꼴의 값이 남는다
+ * (sp-docs/domain-model.md §2.2 의 블록인용). 그래서 그 길이(557자)와 898자(4096비트 키 투영)·1025자(제약 확인)는
+ * 같은 문자 집합·모양으로 조립한다.
  *
  * <p>{@code replace = NONE} 이 필요한 이유는 sp-docs/tech-stack.md §5.2 에 있다.
  * {@code refresh_token} 에는 감사 컬럼이 없지만 FK 대상인 {@code account} 를 만들려면
@@ -63,8 +66,16 @@ import org.springframework.test.context.DynamicPropertySource;
 @ActiveProfiles("test")
 class RefreshTokenRepositoryTest {
 
-	/** sp-docs/domain-model.md §2.2 측정표: 발급 토큰 길이의 상한. */
-	private static final int MAX_ISSUED_LENGTH = 557;
+	/** sp-docs/domain-model.md §2.2 측정표: AU-35 전에 발급하던 Refresh Token(JWT) 길이의 상한. 그 값이 남은 행이 이 길이다. */
+	private static final int MAX_JWT_LENGTH = 557;
+
+	/** sp-docs/api-contract.md §2.1: 지금 발급하는 Refresh Token 은 32바이트 난수의 base64url(패딩 없음) 43자다. */
+	private static final String REFRESH_TOKEN_FORM = "[A-Za-z0-9_-]{43}";
+
+	/** sp-docs/domain-model.md §7 의 D-57 문단 — {@code V10} 의 두 문장과 그 순서. */
+	private static final List<String> V10_STATEMENTS = List.of(
+			"ALTER TABLE refresh_token CONVERT TO CHARACTER SET ascii COLLATE ascii_bin",
+			"CREATE INDEX idx_refresh_token_previous_token ON refresh_token (previous_token)");
 
 	/** 같은 표: 키를 4096비트로 회전하면 서명이 683자가 되어 토큰이 약 898자가 된다. */
 	private static final int FOUR_K_KEY_LENGTH = 898;
@@ -72,9 +83,9 @@ class RefreshTokenRepositoryTest {
 	/** 같은 표: 확정된 컬럼 폭. */
 	private static final int COLUMN_LENGTH = 1024;
 
-	private static final String OLD_TOKEN = jwtShapedToken("old", MAX_ISSUED_LENGTH);
-	private static final String NEW_TOKEN = jwtShapedToken("new", MAX_ISSUED_LENGTH);
-	private static final String OTHERS_TOKEN = jwtShapedToken("others", MAX_ISSUED_LENGTH);
+	private static final String OLD_TOKEN = jwtShapedToken("old", MAX_JWT_LENGTH);
+	private static final String NEW_TOKEN = jwtShapedToken("new", MAX_JWT_LENGTH);
+	private static final String OTHERS_TOKEN = jwtShapedToken("others", MAX_JWT_LENGTH);
 
 	private static final LocalDateTime OLD_EXPIRES_AT = LocalDateTime.of(2026, 10, 13, 9, 0, 0);
 	private static final LocalDateTime NEW_EXPIRES_AT = LocalDateTime.of(2026, 10, 20, 9, 0, 0);
@@ -106,14 +117,14 @@ class RefreshTokenRepositoryTest {
 
 		RefreshToken found = refreshTokenRepository.findById(saved.getId()).orElseThrow();
 		assertThat(found.getAccountId()).isEqualTo(accountId);
-		assertThat(found.getToken()).isEqualTo(OLD_TOKEN).hasSize(MAX_ISSUED_LENGTH);
+		assertThat(found.getToken()).isEqualTo(OLD_TOKEN).hasSize(MAX_JWT_LENGTH);
 		assertThat(found.getExpiresAt()).isEqualTo(OLD_EXPIRES_AT);
 	}
 
 	/**
-	 * <b>AU-03R 의 회귀 테스트다.</b> 발급 경로가 만든 값을 그대로 저장한다 — 길이를 손으로 적지
-	 * 않으므로 claim 집합이나 키 크기가 바뀌면 이 테스트가 먼저 깨진다
-	 * (sp-docs/conventions.md §9.2).
+	 * 발급 경로가 만든 값을 그대로 저장한다 — 꼴을 손으로 적지 않으므로 발급 규칙이 바뀌면 이 테스트가 먼저 깨진다
+	 * (sp-docs/conventions.md §9.2). 앞 판의 이 테스트는 발급한 Refresh Token 의 길이를 그때의 JWT 측정표(541~557자)로
+	 * 봤다 — AU-35 뒤로 Refresh Token 은 43자 난수다 (sp-docs/api-contract.md §2.1).
 	 */
 	@Test
 	@DisplayName("실제 발급 경로가 만든 Refresh Token 이 그대로 저장되고 왕복한다")
@@ -121,9 +132,9 @@ class RefreshTokenRepositoryTest {
 		Long accountId = persistAccount("issued@example.com");
 		String issued = jwtTokenProvider.issue(accountId, Role.USER).refreshToken();
 
-		assertThat(issued.length())
-				.as("sp-docs/domain-model.md §2.2 측정표: header 90 + payload 107~123 + 서명 342 + 점 2")
-				.isBetween(541, MAX_ISSUED_LENGTH);
+		assertThat(issued)
+				.as("sp-docs/api-contract.md §2.1: 32바이트 난수의 base64url(패딩 없음) 43자 — JWT 가 아니라 점이 없다")
+				.matches(REFRESH_TOKEN_FORM);
 
 		RefreshToken saved = refreshTokenRepository.saveAndFlush(refreshToken(accountId, issued, OLD_EXPIRES_AT));
 		em.clear();
@@ -167,19 +178,20 @@ class RefreshTokenRepositoryTest {
 
 	/**
 	 * {@code V2} 를 고치지 않고 {@code V4} 를 더했으므로 이력에 {@code V1}~{@code V4} 가 모두 남아야 한다
-	 * (sp-docs/plan/phase1.md §2.4). 단언은 뒤에 더한 {@code V5}·{@code V9} 도 본다. 체크섬이 어긋나면 컨텍스트가 기동하지 못해 이 테스트는
-	 * 실행조차 되지 않는다 — {@code ddl-auto: validate} 통과도 같다.
+	 * (sp-docs/plan/phase1.md §2.4). 단언은 뒤에 더한 {@code V5}·{@code V9}·{@code V10} 도 본다. 체크섬이 어긋나면 컨텍스트가
+	 * 기동하지 못해 이 테스트는 실행조차 되지 않는다 — {@code ddl-auto: validate} 통과도 같다.
 	 *
 	 * <p><b>{@code V9} 는 이 이력으로만 보인다</b> (sp-docs/plan/phase2-auth-member.md AU-32). 표의
 	 * 콜레이션을 적는 파일인데 H2 는 그 문장을 읽고 아무것도 하지 않는다 (sp-docs/domain-model.md §7).
 	 * 파일 이름이 Flyway 의 꼴을 어기면 Flyway 가 그 파일을 건너뛰고 기동은 성공한다. 포함으로 보므로
-	 * 뒤에 버전이 늘어도 깨지지 않는다.
+	 * 뒤에 버전이 늘어도 깨지지 않는다. {@code V10} 의 콜레이션도 H2 가 버린다 — 그 문장은 {@link #V10_파일의_문장} 이,
+	 * 인덱스는 {@link #V10_이_previous_token_의_인덱스를_만든다} 가 본다 (같은 계획 AU-35).
 	 *
 	 * <p>엔티티의 {@code length} 와 실제 컬럼 폭을 함께 본다. <b>Hibernate 의 {@code validate} 는
 	 * 길이를 비교하지 않으므로</b> 둘이 어긋나도 기동은 성공한다.
 	 */
 	@Test
-	@DisplayName("Flyway 가 V1~V5 와 V9 를 적용했고 엔티티의 length 가 실제 컬럼 폭과 같다")
+	@DisplayName("Flyway 가 V1~V5·V9·V10 을 적용했고 엔티티의 length 가 실제 컬럼 폭과 같다")
 	void 마이그레이션과_엔티티가_일치한다() throws Exception {
 		List<?> applied = em.getEntityManager()
 				.createNativeQuery("select version from flyway_schema_history "
@@ -190,6 +202,9 @@ class RefreshTokenRepositoryTest {
 		assertThat(applied).map(String::valueOf)
 				.as("V9 가 성공으로 적용됐다 — 이름이 V<버전>__<설명>.sql 꼴을 어기면 Flyway 는 그 파일을 건너뛴다")
 				.contains("9");
+		assertThat(applied).map(String::valueOf)
+				.as("V10 이 성공으로 적용됐다 (sp-docs/plan/phase2-auth-member.md §2)")
+				.contains("10");
 
 		Number width = (Number) em.getEntityManager()
 				.createNativeQuery("select character_maximum_length from information_schema.columns "
@@ -201,6 +216,42 @@ class RefreshTokenRepositoryTest {
 		assertThat(declared)
 				.as("엔티티와 마이그레이션이 어긋나도 validate 는 통과한다. 여기서 막는다")
 				.isEqualTo(width.intValue());
+	}
+
+	/**
+	 * {@code V10} 의 문장 (sp-docs/domain-model.md §7 의 D-57 문단) — 두 토큰 열을 이진 콜레이션으로 바꾸는 문장과
+	 * {@code previous_token} 의 인덱스를 만드는 문장이 그 순서로 있다. <b>H2 는 콜레이션을 버려 DB 로는 볼 수 없어</b> 클래스패스의
+	 * 파일을 읽는다. 주석을 빼고 견준다 — 머리 주석이 같은 낱말을 적어도 문장이 빠지면 빨개진다.
+	 */
+	@Test
+	@DisplayName("V10 파일의 문장은 두 토큰 열을 ascii_bin 으로 바꾸는 문장과 idx_refresh_token_previous_token 을 만드는 문장이고 그 순서다")
+	void V10_파일의_문장() throws Exception {
+		ClassPathResource file = new ClassPathResource("db/migration/V10__refresh_token_exact_lookup.sql");
+		assertThat(file.exists()).as("클래스패스의 db/migration 에 V10 파일이 있다").isTrue();
+
+		String withoutComments = file.getContentAsString(StandardCharsets.UTF_8).replaceAll("--[^\n]*", "");
+		List<String> statements = Arrays.stream(withoutComments.split(";"))
+				.map(statement -> statement.strip().replaceAll("\\s+", " "))
+				.filter(statement -> !statement.isEmpty())
+				.toList();
+
+		assertThat(statements).containsExactlyElementsOf(V10_STATEMENTS);
+	}
+
+	/**
+	 * {@code V10} 의 인덱스 (sp-docs/domain-model.md §2.3) — 재발급이 직전 토큰으로도 행을 찾는다
+	 * (sp-docs/requirements/member.md §6.0). 그 인덱스가 {@code previous_token} 하나에 걸렸는지 본다.
+	 */
+	@Test
+	@DisplayName("V10 이 refresh_token(previous_token) 에 idx_refresh_token_previous_token 을 만들었다")
+	void V10_이_previous_token_의_인덱스를_만든다() {
+		List<?> columns = em.getEntityManager()
+				.createNativeQuery("select column_name from information_schema.index_columns "
+						+ "where table_name = 'refresh_token' and index_name = 'idx_refresh_token_previous_token' "
+						+ "order by ordinal_position")
+				.getResultList();
+
+		assertThat(columns).map(String::valueOf).containsExactly("previous_token");
 	}
 
 	/**
@@ -314,9 +365,9 @@ class RefreshTokenRepositoryTest {
 	/**
 	 * sp-docs/plan/phase1.md §4 AU-07 검증표의 "값이 같은 토큰으로 회전" 행이다.
 	 *
-	 * <p><b>이것이 실제로 일어난다.</b> Claim 에 {@code jti} 가 없고 {@code iat} 가 초 단위이므로
-	 * 같은 계정이 같은 초에 두 번 발급받으면 토큰 문자열이 완전히 같다
-	 * (sp-docs/requirements/member.md §6.2). 그때 재발급은 <b>저장값과 같은 값으로</b> 회전한다.
+	 * <p>Refresh Token 이 JWT 이던 때는 이것이 실제로 일어났다 — 같은 계정이 같은 초에 두 번 발급받으면 토큰 문자열이
+	 * 같아 재발급이 <b>저장값과 같은 값으로</b> 회전했다 (sp-docs/requirements/member.md §6.2). AU-35 뒤로 Refresh Token 은
+	 * 난수라 일어나지 않을 것으로 본다(§6.1 의 추론). 그래도 아래 판정과 그 규칙은 그대로다 (§6.1).
 	 *
 	 * <p><b>"0행이면 회전 실패" 판정이 드라이버가 found rows 를 돌려주는 데 의존한다</b> (정본 §6.1 의
 	 * 측정표). MySQL(Connector/J 기본)과 H2 는 값이 바뀌지 않아도 1을 돌려주므로 정당한 재발급이
@@ -427,15 +478,15 @@ class RefreshTokenRepositoryTest {
 	}
 
 	/**
-	 * 발급 토큰과 같은 모양·문자 집합의 {@code length} 자 문자열. base64url 문자와 점 2개로만
-	 * 이뤄진다 — 실제 토큰이 그렇다.
+	 * AU-35 전에 발급하던 Refresh Token(JWT)과 같은 모양·문자 집합의 {@code length} 자 문자열. base64url 문자와 점 2개로만
+	 * 이뤄진다 — 그 토큰이 그랬다. 그 전에 저장된 값이 남은 행을 이 모양으로 만든다.
 	 *
 	 * <p>{@code marker} 는 {@code uk_refresh_token} 때문에 값을 서로 다르게 만드는 용도다.
 	 */
 	private static String jwtShapedToken(String marker, int length) {
 		// 점 2개를 뺀 길이를 marker + 채움 문자로 만든다
 		String body = marker + "x".repeat(length - 2 - marker.length());
-		// 점의 위치를 실제 토큰의 header·payload 경계에 맞춘다 (90, 그다음 107)
+		// 점의 위치를 그 JWT 의 header·payload 경계에 맞춘다 (90, 그다음 107)
 		return body.substring(0, 90) + "." + body.substring(90, 197) + "." + body.substring(197);
 	}
 

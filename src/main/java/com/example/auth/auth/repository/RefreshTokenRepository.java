@@ -16,6 +16,24 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 	Optional<RefreshToken> findByAccountId(Long accountId);
 
 	/**
+	 * <b>재발급이 제시된 값으로 세션을 찾는다</b> — {@code token}(지금 토큰)이나 {@code previous_token}(직전 토큰)이 그 값과
+	 * 같은 행이다 (sp-docs/requirements/member.md §6.0). Refresh Token 은 JWT 가 아니어서 행을 찾을 열쇠가 그 값뿐이다. 두 열은
+	 * {@code ascii_bin} 이고 {@code previous_token} 에 인덱스가 있다 ({@code V10__refresh_token_exact_lookup.sql},
+	 * sp-docs/domain-model.md §2.2·§2.3).
+	 *
+	 * <p><b>DB 의 비교로 찾은 행이다 — 호출자가 바이트로 같은지 다시 본다.</b> 끝 공백은 이진 콜레이션도 가리지 않을 것이다
+	 * (sp-docs/domain-model.md §2.2).
+	 *
+	 * <p><b>판정이 아니어서 잠그지 않는다.</b> 이 토큰이 지금 세션인가는 회전({@link #rotate})과 유예의 잠금 읽기
+	 * ({@link #findLatestForUpdate})가 최신 커밋 값으로 정한다.
+	 *
+	 * <p>맞는 행이 둘이면 예외다 — 하나를 골라 판정하지 않는다. {@code token} 은 UNIQUE 이고 직전 토큰은 같은 행의 앞
+	 * 토큰이라 정상이면 생기지 않는다.
+	 */
+	@Query("select r from RefreshToken r where r.token = :presented or r.previousToken = :presented")
+	Optional<RefreshToken> findByTokenOrPreviousToken(@Param("presented") String presented);
+
+	/**
 	 * 잠금 읽기({@code SELECT ... FOR UPDATE}). <b>재사용 유예의 판정이 쓴다</b>
 	 * (sp-docs/requirements/member.md §6.3).
 	 *
@@ -80,7 +98,7 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 	 * 회전이 조건부 UPDATE 인 것과 같은 이유다. {@code previous_token} 일치에는 시간 제한이 없다.
 	 *
 	 * @param accountId 검증된 Access Token 의 {@code sub}
-	 * @param refreshToken 본문의 토큰. 서명을 검증하지 않는다 — 문자열 대조가 판정이다
+	 * @param refreshToken 본문의 토큰. 값의 꼴은 보지 않는다 — 문자열 대조가 판정이다
 	 * @return 지운 행 수. 0 이면 맞는 세션이 없었다
 	 */
 	@Modifying(flushAutomatically = true, clearAutomatically = true)

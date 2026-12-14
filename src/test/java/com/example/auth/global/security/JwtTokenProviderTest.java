@@ -7,6 +7,7 @@ import com.example.auth.account.entity.Role;
 import com.example.auth.auth.dto.TokenResponse;
 import com.example.auth.global.config.JwtConfig;
 import com.example.auth.support.TestRsaKeys;
+import com.nimbusds.jwt.JWTParser;
 import com.nimbusds.jwt.SignedJWT;
 import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
@@ -38,6 +39,9 @@ import org.springframework.test.context.DynamicPropertySource;
  *
  * <p>서명 검증은 {@link TestRsaKeys#publicKey()} 로 만든 디코더로 한다. member·board 가 공개키
  * 하나만 들고 검증하는 상황과 같게 보기 위해서다 (sp-docs/security.md §2).
+ *
+ * <p><b>Claim·header·서명은 Access Token 의 것이다.</b> Refresh Token 은 JWT 가 아닌 난수다 (sp-docs/api-contract.md §2.1) —
+ * sp-docs/plan/phase2-auth-member.md 의 AU-35 가 Refresh Token 을 JWT 로 단언하던 줄을 그 꼴의 단언으로 바꿨다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -46,11 +50,14 @@ class JwtTokenProviderTest {
 	/** sp-docs/security.md §1: Access 30분. */
 	private static final long ACCESS_TOKEN_SECONDS = 1800L;
 
-	/** sp-docs/security.md §1: Refresh 14일. */
+	/** sp-docs/security.md §1: Refresh 14일 — {@code expires_at} 을 만드는 수명이다. */
 	private static final long REFRESH_TOKEN_SECONDS = 1_209_600L;
 
 	/** sp-docs/api-contract.md §6 의 claim 전체. 하나라도 늘거나 줄면 계약이 깨진다. */
 	private static final String[] CONTRACT_CLAIMS = {"sub", "role", "iss", "iat", "exp"};
+
+	/** sp-docs/api-contract.md §2.1: Refresh Token 은 32바이트 난수의 base64url(패딩 없음) 43자다. */
+	private static final String REFRESH_TOKEN_FORM = "[A-Za-z0-9_-]{43}";
 
 	@DynamicPropertySource
 	static void jwtPrivateKey(DynamicPropertyRegistry registry) {
@@ -74,14 +81,16 @@ class JwtTokenProviderTest {
 		assertThat(jwt.getJWTClaimsSet().getIssuer()).isEqualTo("auth-service");
 	}
 
+	/**
+	 * Access Token 의 Claim 집합과 Refresh Token 에 Claim 이 없다는 것을 함께 본다. Refresh Token 은 JWT 가 아니다
+	 * (sp-docs/api-contract.md §2.1·§6) — 앞 판의 이 테스트는 Refresh Token 의 Claim 도 다섯 개로 고정했다.
+	 */
 	@Test
-	@DisplayName("디코딩한 Claim 집합에 nickname 키가 없다")
+	@DisplayName("Access Token 의 Claim 집합에 nickname 키가 없고, Refresh Token 은 JWT 가 아니라 Claim 이 없다")
 	void nickname_claim_이_없다() throws Exception {
 		TokenResponse response = this.jwtTokenProvider.issue(7L, Role.USER);
 
 		Map<String, Object> accessClaims = SignedJWT.parse(response.accessToken())
-				.getJWTClaimsSet().getClaims();
-		Map<String, Object> refreshClaims = SignedJWT.parse(response.refreshToken())
 				.getJWTClaimsSet().getClaims();
 
 		assertThat(accessClaims)
@@ -89,18 +98,18 @@ class JwtTokenProviderTest {
 						+ "(sp-docs/api-contract.md §6)")
 				.doesNotContainKey("nickname")
 				.containsOnlyKeys(CONTRACT_CLAIMS);
-		assertThat(refreshClaims)
-				.doesNotContainKey("nickname")
-				.containsOnlyKeys(CONTRACT_CLAIMS);
+		assertThatThrownBy(() -> JWTParser.parse(response.refreshToken()))
+				.as("Refresh Token 은 JWT 가 아니다 — 서명된 것도 암호화된 것도 서명 없는 것도 아니라 Claim 이 없다 "
+						+ "(sp-docs/api-contract.md §2.1)")
+				.isInstanceOf(ParseException.class);
 	}
 
 	@Test
-	@DisplayName("토큰 header 의 alg 가 RS256 이고 kid 가 있다")
+	@DisplayName("Access Token 의 header 는 alg 가 RS256 이고 kid 가 있으며, Refresh Token 은 서명하지 않아 header 가 없다")
 	void header_는_RS256_과_kid_를_갖는다() throws Exception {
 		TokenResponse response = this.jwtTokenProvider.issue(7L, Role.USER);
 
 		SignedJWT accessToken = SignedJWT.parse(response.accessToken());
-		SignedJWT refreshToken = SignedJWT.parse(response.refreshToken());
 
 		assertThat(accessToken.getHeader().getAlgorithm().getName())
 				.as("HS256 을 쓰지 않는다 (sp-docs/adr/0004)")
@@ -108,22 +117,28 @@ class JwtTokenProviderTest {
 		assertThat(accessToken.getHeader().getKeyID())
 				.as("키 회전을 위해 header 에 kid 를 포함한다 (sp-docs/security.md §3)")
 				.isNotBlank();
-		assertThat(refreshToken.getHeader().getAlgorithm().getName()).isEqualTo("RS256");
-		assertThat(refreshToken.getHeader().getKeyID()).isNotBlank();
+		assertThat(response.refreshToken())
+				.as("Refresh Token 은 서명하지 않는다 — header·payload·서명을 가르는 점이 없는 43자 base64url 이다 "
+						+ "(sp-docs/api-contract.md §2.1)")
+				.matches(REFRESH_TOKEN_FORM);
 	}
 
+	/**
+	 * 두 토큰의 수명. Access Token 은 토큰의 {@code exp - iat} 로 본다. Refresh Token 은 만료를 싣지 않는다 — 그 수명은 로그인과
+	 * 회전이 {@code expires_at} 을 만드는 설정값이고(sp-docs/requirements/member.md §6.0) 그 값을 여기서 본다. 앞 판의 이 테스트는
+	 * Refresh Token 의 {@code exp - iat} 를 봤다. 만든 {@code expires_at} 은 {@code AuthServiceTest} 의 만료 줄이 본다.
+	 */
 	@Test
-	@DisplayName("Access Token 의 exp - iat 가 1800초, Refresh Token 이 1209600초다")
+	@DisplayName("Access Token 의 exp - iat 가 1800초이고, Refresh Token 의 수명(expires_at 을 만드는 값)이 1209600초다")
 	void 만료_시간() throws Exception {
 		TokenResponse response = this.jwtTokenProvider.issue(7L, Role.USER);
 
 		assertThat(validitySeconds(response.accessToken())).isEqualTo(ACCESS_TOKEN_SECONDS);
-		assertThat(validitySeconds(response.refreshToken())).isEqualTo(REFRESH_TOKEN_SECONDS);
 		assertThat(response.accessTokenExpiresIn())
 				.as("응답의 accessTokenExpiresIn 은 초 단위다 (sp-docs/api-contract.md §9.2)")
 				.isEqualTo(ACCESS_TOKEN_SECONDS);
 		assertThat(this.jwtTokenProvider.getRefreshTokenValidity())
-				.as("refresh_token.expires_at 을 계산할 때 쓴다 (sp-docs/domain-model.md §2.2)")
+				.as("refresh_token.expires_at 을 계산할 때 쓴다 — 그 값이 Refresh Token 의 만료다 (sp-docs/domain-model.md §2.2)")
 				.isEqualTo(Duration.ofSeconds(REFRESH_TOKEN_SECONDS));
 	}
 
@@ -133,15 +148,21 @@ class JwtTokenProviderTest {
 		assertThat(this.jwtTokenProvider.issue(7L, Role.USER).grantType()).isEqualTo("Bearer");
 	}
 
+	/**
+	 * member·board 는 공개키만 가진 디코더로 Bearer 를 검증한다. Refresh Token 을 그 디코더가 거부해야 Access Token 자리에서
+	 * 통하지 않는다 (sp-docs/api-contract.md §2.1·§8.5). 앞 판의 이 테스트는 Refresh Token 도 그 디코더로 풀었다.
+	 */
 	@Test
-	@DisplayName("공개키만 가진 쪽이 서명을 검증할 수 있다")
+	@DisplayName("공개키만 가진 쪽이 Access Token 의 서명을 검증하고, Refresh Token 은 거부한다")
 	void 공개키로_검증된다() {
 		TokenResponse response = this.jwtTokenProvider.issue(7L, Role.USER);
 
 		JwtDecoder publicKeyOnlyDecoder = publicKeyOnlyDecoder();
 
 		assertThat(publicKeyOnlyDecoder.decode(response.accessToken()).getSubject()).isEqualTo("7");
-		assertThat(publicKeyOnlyDecoder.decode(response.refreshToken()).getSubject()).isEqualTo("7");
+		assertThatThrownBy(() -> publicKeyOnlyDecoder.decode(response.refreshToken()))
+				.as("Refresh Token 은 JWT 가 아니다 — Access Token 자리에서 통하지 않는다 (sp-docs/api-contract.md §2.1)")
+				.isInstanceOf(JwtException.class);
 	}
 
 	@Test
