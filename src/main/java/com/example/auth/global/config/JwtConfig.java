@@ -87,8 +87,11 @@ public class JwtConfig {
 	/**
 	 * 자기가 발급한 토큰을 검증한다 (sp-docs/tech-stack.md §3.2).
 	 *
-	 * <p>개인키에서 뽑은 공개키로만 검증하므로 다른 발급자의 토큰은 통과하지 못한다.
-	 * {@code iss} 는 sp-docs/api-contract.md §6 이 {@code auth-service} 로 고정한다.
+	 * <p>개인키에서 뽑은 공개키로만 검증하므로 다른 키로 서명한 토큰은 통과하지 못한다. 이 디코더가 보는 것은
+	 * 서명과 시각이고 {@code iss} 는 보지 않는다 — sp-docs/api-contract.md §6 이 {@code auth-service} 로 고정한
+	 * 그 값은 {@code @CurrentAccount} 의 인자 해석({@code CurrentAccountArgumentResolver})이 보고, 다르거나 없으면
+	 * 401 {@code A002} 다 (sp-docs/tech-stack.md §2.1 의 집행 지점 표). 여기에 claim 검증기를 더하면
+	 * {@code JwtTokenProvider#failureCode} 의 전제(서명을 지난 {@code JwtValidationException} 은 만료다)가 깨진다.
 	 */
 	@Bean
 	public JwtDecoder jwtDecoder(RSAKey jwtSigningKey) {

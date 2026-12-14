@@ -7,6 +7,7 @@ import org.springframework.core.MethodParameter;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.stereotype.Component;
 import org.springframework.web.bind.support.WebDataBinderFactory;
 import org.springframework.web.context.request.NativeWebRequest;
@@ -48,7 +49,13 @@ public class CurrentAccountArgumentResolver implements HandlerMethodArgumentReso
 	}
 
 	private LoginAccount toLoginAccount(Jwt jwt) {
-		// sub·role 은 api-contract.md §6 의 계약이다. 없거나 모르는 값이면 토큰이 잘못된 것이다
+		// sub·role·iss 는 api-contract.md §6 의 계약이고, 이 서비스는 그 계약을 디코더가 아니라 여기서 본다
+		// (tech-stack.md §2.1 의 집행 지점 표). 없거나 모르는 값이면 토큰이 잘못된 것이다. iss 는 claim 의 문자열을
+		// 계약값과 글자 그대로 견준다 — 다듬거나 대소문자를 접지 않는다. Jwt#getIssuer() 는 값을 URL 로 바꾸는 접근자라
+		// 계약값에서 예외를 던진다
+		if (!JwtTokenProvider.ISSUER.equals(jwt.getClaimAsString(JwtClaimNames.ISS))) {
+			throw new TokenAuthenticationException(ErrorCode.INVALID_TOKEN);
+		}
 		try {
 			return new LoginAccount(
 					Long.valueOf(jwt.getSubject()),

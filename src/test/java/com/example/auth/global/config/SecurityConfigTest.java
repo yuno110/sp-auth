@@ -20,6 +20,7 @@ import com.example.auth.auth.entity.LoginAttempt;
 import com.example.auth.auth.entity.RefreshToken;
 import com.example.auth.auth.repository.RefreshTokenRepository;
 import com.example.auth.global.error.BusinessException;
+import com.example.auth.global.error.TokenAuthenticationException;
 import com.example.auth.global.security.JwtTokenProvider;
 import com.example.auth.global.security.SecurityErrorResponder;
 import com.example.auth.support.TestRsaKeys;
@@ -73,7 +74,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * 비밀번호 재설정·계정 목록의 경로, 무인증 경로에 실린 거부되는 토큰, CORS 의 노출 헤더는
  * sp-docs/plan/phase2-auth-member.md 의 AU-13 이, CORS 처리가 거부한 요청의 응답은 같은 계획의
  * AU-33 이, 401 의 {@code WWW-Authenticate} 는 같은 계획의 AU-34 가, Refresh Token 을 {@code Authorization: Bearer}
- * 에 실은 요청의 응답은 같은 계획의 AU-35 가 더했다.
+ * 에 실은 요청의 응답은 같은 계획의 AU-35 가, {@code iss} 가 계약값이 아닌 토큰의 응답은 같은 계획의 AU-37 이 더했다.
  *
  * <p>업무 경로의 정본은 sp-docs/api-contract.md §2, 인프라 경로는 sp-docs/security.md §5.1.1 이다.
  *
@@ -441,6 +442,34 @@ class SecurityConfigTest {
 				.isInstanceOf(BusinessException.class);
 	}
 
+	// --- iss 가 계약값이 아닌 토큰 (sp-docs/api-contract.md §6 의 iss 줄, AU-37) ---
+
+	/**
+	 * 서명·만료·{@code sub}·{@code role} 은 맞고 {@code iss} 가 계약값이 아니거나 없는 토큰이다 — sp-docs/plan/phase2-auth-member.md
+	 * 의 AU-37 검증표다. 디코더는 {@code iss} 를 보지 않아({@code JwtConfigTest}) 그 토큰이 필터를 지나고, {@code @CurrentAccount}
+	 * 의 인자 해석이 401 {@code A002} 로 거부한다 (sp-docs/tech-stack.md §2.1 의 집행 지점 표). 그 401 은 챌린지 하나를 싣는다
+	 * (sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」).
+	 *
+	 * <p>거부한 자리를 해석된 예외로 함께 본다 — 디코더가 거부했다면 디스패치가 없어 비어 있다. 처리기는
+	 * {@link TokenAuthenticationException} 일 때만 헤더를 실으므로 그 하위형까지 본다. 경우마다 잡는 구현은 {@link 계약_밖의_iss}
+	 * 가 적는다.
+	 */
+	@ParameterizedTest(name = "iss 가 {0}")
+	@EnumSource(계약_밖의_iss.class)
+	@DisplayName("iss 가 계약값이 아니거나 없는 토큰은 인자 해석이 401 A002 로 거부하고 WWW-Authenticate 하나를 싣는다")
+	void iss_가_계약값이_아닌_토큰은_인자_해석이_거부한다(계약_밖의_iss 경우) throws Exception {
+		MvcResult result = this.mockMvc.perform(get(경우.path)
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + 서명한_토큰("7", Role.USER.name(), 경우.issuer)))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code").value("A002"))
+				.andExpect(header().stringValues(HttpHeaders.WWW_AUTHENTICATE, INVALID_TOKEN_챌린지))
+				.andReturn();
+
+		assertThat(result.getResolvedException())
+				.as("인자 해석이 토큰 인증의 거부로 던져야 한다 — 필터가 거부했다면 디스패치가 없어 비어 있다")
+				.isInstanceOf(TokenAuthenticationException.class);
+	}
+
 	// --- Refresh Token 을 Authorization: Bearer 에 (sp-docs/api-contract.md §2.1·§8.5, AU-35) ---
 
 	/**
@@ -651,16 +680,22 @@ class SecurityConfigTest {
 	 * 산수이고 정책값이 아니다.
 	 */
 	private String 서명한_토큰(String subject, String role) {
+		return 서명한_토큰(subject, role, JwtTokenProvider.ISSUER);
+	}
+
+	/** 위와 같고 {@code iss} 도 주어진 문자열 그대로 싣는다 — {@code null} 이면 {@code iss} 를 싣지 않는다. */
+	private String 서명한_토큰(String subject, String role, String issuer) {
 		Instant issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-		JwtClaimsSet claims = JwtClaimsSet.builder()
+		JwtClaimsSet.Builder claims = JwtClaimsSet.builder()
 				.subject(subject)
-				.claim(JwtTokenProvider.CLAIM_ROLE, role)
-				.issuer(JwtTokenProvider.ISSUER)
-				.issuedAt(issuedAt)
-				.expiresAt(issuedAt.plus(Duration.ofMinutes(30)))
-				.build();
+				.claim(JwtTokenProvider.CLAIM_ROLE, role);
+		if (issuer != null) {
+			claims.issuer(issuer);
+		}
+		claims.issuedAt(issuedAt)
+				.expiresAt(issuedAt.plus(Duration.ofMinutes(30)));
 		JwsHeader jwsHeader = JwsHeader.with(SignatureAlgorithm.RS256).build();
-		return this.jwtEncoder.encode(JwtEncoderParameters.from(jwsHeader, claims)).getTokenValue();
+		return this.jwtEncoder.encode(JwtEncoderParameters.from(jwsHeader, claims.build())).getTokenValue();
 	}
 
 	/** 그 경우의 재발급 본문. {@code refreshToken} 이 없는 경우는 빈 객체다. */
@@ -752,6 +787,38 @@ class SecurityConfigTest {
 
 		재발급_본문_거부(String code) {
 			this.code = code;
+		}
+
+	}
+
+	/**
+	 * {@code iss} 가 계약값({@code auth-service} — sp-docs/api-contract.md §6)이 아니거나 없는 토큰과 그것을 보낼 경로 —
+	 * sp-docs/plan/phase2-auth-member.md 의 AU-37 검증표의 줄이다. 그 밖의 claim 은 계약대로다. 정본은 글자가 하나라도 다르면
+	 * 계약 위반으로 정한다(대소문자·공백도). 포함만 보는 구현(예: {@code contains})은 끝 공백과 URL 꼴이 함께 잡는다.
+	 */
+	enum 계약_밖의_iss {
+
+		/** 다른 값 — {@code iss} 를 보지 않는 구현이 받는다. */
+		다른_값("/api/v1/accounts/me", "other-issuer"),
+		/** {@code iss} 가 없다 — 값이 있을 때만 보는 구현을 잡는다. */
+		없음("/api/v1/accounts/me", null),
+		/** 대소문자만 다르다 — 대소문자를 접어 견주는 구현을 잡는다. */
+		대소문자만_다름("/api/v1/accounts/me", "AUTH-SERVICE"),
+		/** 계약값 뒤에 공백 하나 — 다듬어 견주는 구현과 앞부분만 견주는 구현(예: {@code startsWith})을 잡는다. */
+		끝_공백("/api/v1/accounts/me", "auth-service "),
+		/**
+		 * URL 꼴 — 뒷부분만 견주는 구현(예: {@code endsWith})을 잡는다. 업무 코드 없이 {@code @CurrentAccount} 만 받는 프로브
+		 * 경로({@link CurrentAccountProbeController})로 보내, 판정을 인자 해석이 아닌 업무 핸들러에 둔 구현도 잡는다.
+		 */
+		URL_꼴("/test/current-account", "https://auth-service");
+
+		private final String path;
+		/** {@code null} 이면 {@code iss} 를 싣지 않는다. */
+		private final String issuer;
+
+		계약_밖의_iss(String path, String issuer) {
+			this.path = path;
+			this.issuer = issuer;
 		}
 
 	}

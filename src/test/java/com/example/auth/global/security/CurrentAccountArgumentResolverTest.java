@@ -14,7 +14,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
  * 「인증 없이 리졸버를 직접 부른다」 줄이다.
  *
  * <p>HTTP 로는 이 거부에 닿지 않는다 — 필터가 먼저 끊는다. 그래서 리졸버를 직접 부른다. 인자 해석의 다른
- * 거부({@code role} 이 열거 밖)는 HTTP 로 닿으므로 {@code SecurityConfigTest} 가 본다. 두 거부가 같은 하위형이어야
+ * 거부(토큰의 claim 이 계약 밖)는 HTTP 로 닿으므로 {@code SecurityConfigTest} 가 {@code role} 이 열거 밖이거나
+ * {@code iss} 가 계약값이 아닌 토큰으로 본다. 인자 해석의 거부는 모두 {@link TokenAuthenticationException} 이어야
  * 처리기가 그 401 에 챌린지를 싣는다 (sp-docs/api-contract.md §8.5 의 「{@code WWW-Authenticate}」).
  */
 class CurrentAccountArgumentResolverTest {

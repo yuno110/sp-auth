@@ -82,6 +82,10 @@ class JwtConfigTest {
 	 * <p>{@code iss} 검증기가 붙는 순간 이 테스트가 먼저 깨지므로, 집합 단언과 함께 "무엇이
 	 * 왜 깨졌는지"를 보여 준다. 토큰은 서명이 옳고 만료되지 않았으므로 걸릴 것은 {@code iss}
 	 * 하나다.
+	 *
+	 * <p>그 {@code iss} 를 거부하는 자리는 디코더가 아니라 {@code @CurrentAccount} 의 인자 해석
+	 * ({@code CurrentAccountArgumentResolver})이고 401 {@code A002} 다 (sp-docs/api-contract.md §6,
+	 * sp-docs/tech-stack.md §2.1 의 집행 지점 표). 그 응답은 {@code SecurityConfigTest} 가 본다.
 	 */
 	@Test
 	@DisplayName("iss 가 다른 토큰이 claim 검증에 걸리지 않는다 — 걸리면 failureCode 가 A003 으로 낸다")
